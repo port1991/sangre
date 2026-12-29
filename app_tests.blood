@@ -1,0 +1,191 @@
+namespace sangre.tests
+
+priv fn page_route(path: str, body: str) -> http.StubRoute {
+    let h = http.ClientHeaders.new()
+    h.set("content-type", "text/html; charset=utf-8") ?? ()
+    http.StubRoute.any(.Exact { path: sangre.text.own(path) }, .Ok { status: 200, headers: move h, body: std.bytes.of_str(body) })
+}
+
+priv fn redirect_route(path: str, to: str) -> http.StubRoute {
+    let h = http.ClientHeaders.new()
+    h.set("location", to) ?? ()
+    http.StubRoute.any(.Exact { path: sangre.text.own(path) }, .Ok { status: 302, headers: move h })
+}
+
+priv fn site() -> http.ClientStubConfig {
+    http.ClientStubConfig { routes: [
+        page_route("/", "<title>Home</title><p>Welcome home</p><a href='/about'>About us</a><form action='/find'><input name='q'></form>"),
+        page_route("/about", "<title>About</title><p>About page</p>"),
+        page_route("/find", "<title>Found</title><p>Results</p>"),
+        page_route("/html/", "<a class='result__a' href='//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2F'>Example</a>"),
+        redirect_route("/old", "/about"),
+        redirect_route("/loop", "/loop"),
+        redirect_route("/evil", "http://127.0.0.1/admin"),
+    ] }
+}
+
+priv const HOST: str = "https://93.184.215.14"
+
+test "network policy" {
+    let lim = sangre.net.Limits {}
+    assert (try sangre.net.check_url("https://example.com/", lim)) is .Ok(_)
+    assert (try sangre.net.check_url("file:///etc/passwd", lim)) is .Err(_)
+    assert (try sangre.net.check_url("ftp://example.com/", lim)) is .Err(_)
+    assert (try sangre.net.check_url("http://localhost:8080/", lim)) is .Err(_)
+    assert (try sangre.net.check_url("http://192.168.1.1/", lim)) is .Err(_)
+    assert (try sangre.net.check_url("https://user:pw@example.com/", lim)) is .Err(_)
+    assert sangre.net.address_ok("1.1.1.1")
+    assert !sangre.net.address_ok("10.0.0.1")
+    assert !sangre.net.address_ok("169.254.169.254")
+    assert !sangre.net.address_ok("::1")
+}
+
+test "redirects are followed and capped" {
+    provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+        let lim = sangre.net.Limits { max_redirects: 3 }
+        let r = sangre.net.fetch("$HOST/old", "GET", "", lim)?
+        assert r.url == "$HOST/about"
+        assert (try sangre.net.fetch("$HOST/loop", "GET", "", lim)) is .Err(_)
+        assert (try sangre.net.fetch("$HOST/evil", "GET", "", lim)) is .Err(_)
+        let small = sangre.net.Limits { max_bytes: 10 }
+        assert (try sangre.net.fetch("$HOST/", "GET", "", small)) is .Err(_)
+    }
+}
+
+test "session history" {
+    provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+        let s = sangre.session.Session.new("t", sangre.net.Limits {})
+        s.open("$HOST/")?
+        s.open("$HOST/about")?
+        assert s.back()
+        assert s.history[s.at].title == "Home"
+        assert !s.back()
+        assert s.forward()
+        assert s.history[s.at].title == "About"
+        assert !s.forward()
+        for _ in 0..30 { s.open("$HOST/")? }
+        assert s.history.len() == sangre.session.MAX_HISTORY
+    }
+}
+
+test "agent bridge tools" {
+    provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+        let b = sangre.agent.Bridge { limits: sangre.net.Limits {} }
+        assert !b.call("read", sangre.agent.Args {}).ok
+        let o = b.call("open", sangre.agent.Args { url: "$HOST/" })
+        assert o.ok && o.text.contains("title: Home")
+        assert b.call("read", sangre.agent.Args {}).text.contains("Welcome home")
+        assert b.call("links", sangre.agent.Args {}).text.contains("[0] About us")
+        assert b.call("click", sangre.agent.Args { text: "about" }).text.contains("title: About")
+        assert b.call("back", sangre.agent.Args {}).text.contains("title: Home")
+        assert b.call("forward", sangre.agent.Args {}).ok
+        assert b.call("back", sangre.agent.Args {}).ok
+        assert b.call("forms", sangre.agent.Args {}).text.contains("q (text)")
+        assert b.call("fill", sangre.agent.Args { field: "q", value: "x y" }).ok
+        assert b.call("submit", sangre.agent.Args {}).text.contains("/find?q=x+y")
+        assert !b.call("read", sangre.agent.Args { session: "other" }).ok
+        assert b.call("open", sangre.agent.Args { session: "other", url: "$HOST/about" }).ok
+        assert b.call("read", sangre.agent.Args {}).text.contains("Results")
+        assert b.call("close_session", sangre.agent.Args { session: "other" }).ok
+        assert !b.call("open", sangre.agent.Args { url: "file:///etc/hosts" }).ok
+    }
+}
+
+test "search posts to duckduckgo" {
+    provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+        let b = sangre.agent.Bridge { limits: sangre.net.Limits { allow_private: true } }
+        let o = b.call("search", sangre.agent.Args { query: "example" })
+        assert o.ok
+        assert o.text.contains("[0] Example -> https://example.com/")
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs[0].method == .Post
+    }
+}
+
+test "mcp json-rpc" {
+    provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+        let b = sangre.agent.Bridge { limits: sangre.net.Limits {} }
+        let init = b.handle(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#)
+        assert init.contains("2025-03-26") && init.contains("\"sangre\"")
+        assert b.handle(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#) == ""
+        let list = b.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+        assert list.contains("\"submit\"")
+        let call = b.handle("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"open\",\"arguments\":{\"url\":\"$HOST/\"}}}")
+        assert call.contains("\"isError\":false")
+        assert b.handle(r#"{"jsonrpc":"2.0","id":4,"method":"nope"}"#).contains("-32601")
+        assert b.handle("not json").contains("-32700")
+    }
+}
+
+test "bookmarks and internal pages" {
+    let s = sangre.pages.Store {}
+    s.visit("https://example.com/", "Example")
+    assert s.history.len() == 1
+    assert s.toggle("https://example.com/", "Example")
+    assert s.is_bookmarked("https://example.com/")
+    assert sangre.pages.bookmarks(s).contains("Example")
+    assert sangre.pages.history(s).contains("https://example.com/")
+    let start = sangre.pages.start(s)
+    assert start.contains("sangre:logo") && start.contains("powered by zatoshi.dev")
+    assert sangre.pages.about().contains(sangre.pages.DISCLAIMER)
+    assert !s.toggle("https://example.com/", "Example")
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        sangre.pages.save_store(s)
+        assert sangre.pages.load_store().history.len() == 1
+    }
+}
+
+test "app tabs, navigation and drawing" {
+    provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+        let a = sangre.app.App.new(900, 600, sangre.pages.Store {}, sangre.net.Limits {})
+        assert a.url() == "sangre:start"
+        a.key('l', sangre.app.Mods { ctrl: true })
+        assert a.focus == .Address
+        let target = "$HOST/"
+        for i in 0..target.len() { a.key(target.byte(i).to_u32(), sangre.app.Mods {}) }
+        a.key(0xff0d, sangre.app.Mods {})
+        assert a.url() == "$HOST/"
+        assert a.store.history.len() == 1
+        a.key('d', sangre.app.Mods { ctrl: true })
+        assert a.store.is_bookmarked("$HOST/")
+        a.key('e', sangre.app.Mods { ctrl: true })
+        assert a.tabs[0].reader
+        a.key('t', sangre.app.Mods { ctrl: true })
+        assert a.tabs.len() == 2 && a.cur == 1
+        assert a.status == ""
+        a.switch(0)
+        a.back()
+        assert a.url() == "sangre:start"
+        a.forward()
+        assert a.url() == "$HOST/"
+        a.go("sangre:about", "GET", "")
+        let c = sangre.paint.Canvas.new(900, 600)
+        a.draw(mut c)
+        assert c.px[0] != 0
+        a.key('w', sangre.app.Mods { ctrl: true })
+        assert a.tabs.len() == 1
+    }
+}
+
+test "cli parsing" {
+    let o = sangre.parse_args(["text", "example.com", "--timeout", "2000", "--max-redirects", "2"])
+    assert o.cmd == "text" && o.rest[0] == "example.com"
+    assert o.limits.timeout_ms == 2000 && o.limits.max_redirects == 2
+    assert !sangre.parse_args(["--bogus"]).err.is_empty()
+    let (cmd, a) = sangre.parse_line("fill 1 q hello world")
+    assert cmd == "fill" && a.form == 1 && a.field == "q" && a.value == "hello world"
+    let (_, c) = sangre.parse_line("click 4")
+    assert c.index == 4
+}
+
+test "xauthority cookie" {
+    let auth: Vec<u8> = [1, 0]
+    let parts = ["host", "0", "MIT-MAGIC-COOKIE-1", "abcd"]
+    for p in parts {
+        auth.push(0)
+        auth.push(p.len().to_u8())
+        for i in 0..p.len() { auth.push(p.byte(i)) }
+    }
+    assert std.text.from_utf8_lossy(sangre.x11.cookie(auth, "0")) == "abcd"
+    assert sangre.x11.cookie([], "0").is_empty()
+}

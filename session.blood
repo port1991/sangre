@@ -1,0 +1,92 @@
+namespace sangre.session
+
+pub struct Session {
+    pub id: str
+    pub history: Vec<sangre.doc.Document> = []
+    pub at: u64 = 0
+    pub limits: sangre.net.Limits
+}
+
+pub const MAX_HISTORY: u64 = 20
+
+pub fn Session.new(id: str, limits: sangre.net.Limits) -> Session { Session { id: sangre.text.own(id), limits } }
+
+pub fn Session.is_empty(s: Session) -> bool { s.history.is_empty() }
+
+pub fn load(url: str, method: str, body: str, lim: sangre.net.Limits, styles: bool) -> sangre.doc.Document needs { http.Client, http.HostLookup, std.sys.Clock } fails { sangre.net.Error } {
+    let r = if method == "GET" && url.starts_with(sangre.url.SEARCH_PREFIX) {
+        let q = sangre.url.query_param(url, "q") ?? ""
+        let f = sangre.net.fetch("https://html.duckduckgo.com/html/", "POST", "q=${sangre.text.form_encode(q)}", lim)?
+        f.url = sangre.text.own(url)
+        move f
+    } else {
+        sangre.net.fetch(url, method, body, lim)?
+    }
+    let ct = sangre.text.lower(r.ctype)
+    let htmlish = ct.is_empty() || ct.contains("html") || ct.contains("xml")
+    if !htmlish && !(ct.starts_with("text/") || ct.contains("json") || ct.contains("javascript")) {
+        fail .Failed { why: "unsupported content type: ${r.ctype}" }
+    }
+    let doc = if htmlish { sangre.doc.from_html(r.url, r.status, r.body.clone()) } else { sangre.doc.from_text(r.url, r.status, r.body) }
+    if styles && htmlish {
+        let links = doc.stylesheet_links()
+        let n: u64 = 0
+        let total: u64 = 0
+        let sl = sangre.net.Limits { timeout_ms: 5000, max_bytes: 1048576, ..lim }
+        for l in links {
+            if n >= 8 || total > 2 * 1024 * 1024 { break }
+            n += 1
+            let got = try sangre.net.fetch(l, "GET", "", sl)
+            if got is .Ok(c) {
+                if c.status == 200 {
+                    for imp in sangre.css.imports(c.body) {
+                        let iu = sangre.url.resolve(c.url, imp)
+                        if !sangre.url.is_web(iu) || n >= 12 { continue }
+                        n += 1
+                        let g2 = try sangre.net.fetch(iu, "GET", "", sl)
+                        if g2 is .Ok(c2) {
+                            if c2.status == 200 {
+                                total += c2.body.len()
+                                doc.css.push(c2.body.clone())
+                            }
+                        }
+                    }
+                    total += c.body.len()
+                    doc.css.push(c.body.clone())
+                }
+            }
+        }
+    }
+    doc
+}
+
+pub fn Session.push(mut s: Session, move doc: sangre.doc.Document) {
+    if !s.history.is_empty() { s.history.truncate(s.at + 1) }
+    s.history.push(move doc)
+    if s.history.len() > MAX_HISTORY { s.history.drop_front(1) }
+    s.at = s.history.len() - 1
+}
+
+pub fn Session.open(mut s: Session, url: str) needs { http.Client, http.HostLookup, std.sys.Clock } fails { sangre.net.Error } {
+    let doc = load(url, "GET", "", s.limits, false)?
+    s.push(move doc)
+}
+
+pub fn Session.submit(mut s: Session, form: u64) needs { http.Client, http.HostLookup, std.sys.Clock } fails { sangre.net.Error } {
+    if s.history.is_empty() { fail .Refused { why: "no page is open" } }
+    let .Some(sub) = s.history[s.at].submission(form) else { fail .Refused { why: "no form with index $form" } }
+    let doc = load(sub.url, sub.method, sub.body, s.limits, false)?
+    s.push(move doc)
+}
+
+pub fn Session.back(mut s: Session) -> bool {
+    if s.history.is_empty() || s.at == 0 { return false }
+    s.at -= 1
+    true
+}
+
+pub fn Session.forward(mut s: Session) -> bool {
+    if s.history.is_empty() || s.at + 1 >= s.history.len() { return false }
+    s.at += 1
+    true
+}

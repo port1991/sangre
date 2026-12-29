@@ -1,0 +1,113 @@
+namespace sangre.pages
+
+pub const DISCLAIMER: str = "Sangre is an independent project by zatoshi.dev, built with the Blood programming language. It is not affiliated with or endorsed by the Blood project."
+
+@derive(std.Json)
+pub struct Entry {
+    pub url: str
+    pub title: str
+}
+
+@derive(std.Json)
+pub struct Store {
+    pub bookmarks: Vec<Entry> = []
+    pub history: Vec<Entry> = []
+}
+
+pub fn Store.visit(mut s: Store, url: str, title: str) {
+    if !sangre.url.is_web(url) { return }
+    if !s.history.is_empty() && s.history[s.history.len() - 1].url == url { return }
+    s.history.push(Entry { url: sangre.text.own(url), title: sangre.text.own(title) })
+    if s.history.len() > 500 { s.history.drop_front(1) }
+}
+
+pub fn Store.is_bookmarked(s: Store, url: str) -> bool {
+    for e in s.bookmarks {
+        if e.url == url { return true }
+    }
+    false
+}
+
+pub fn Store.toggle(mut s: Store, url: str, title: str) -> bool {
+    if s.is_bookmarked(url) {
+        s.bookmarks.retain { e => e.url != url }
+        return false
+    }
+    s.bookmarks.push(Entry { url: sangre.text.own(url), title: sangre.text.own(title) })
+    true
+}
+
+pub fn store_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("SANGRE_HOME") is .Some(h) { return h.clone() }
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    "$home/.local/share/sangre"
+}
+
+pub fn load_store() -> Store needs { std.sys.Env, std.sys.Fs } {
+    let p = "${store_dir()}/profile.json"
+    let t = std.sys.Fs.read_text(p) ?? return Store {}
+    std.json.decode<Store>(t) ?? Store {}
+}
+
+pub fn save_store(s: Store) needs { std.sys.Env, std.sys.Fs } {
+    let dir = store_dir()
+    std.sys.Fs.make_dir_all(dir) ?? ()
+    std.sys.write_text("$dir/profile.json", std.json.encode(s)) ?? ()
+}
+
+priv const SHELL: str = "body { background: #0d0b0c; color: #ece6e7; font-size: 16px; margin: 0 } .wrap { max-width: 760px; margin: 0 auto; padding: 40px 24px } a { color: #ff5a6a; text-decoration: none } h1 { color: #ffffff } .muted { color: #9a8f91; font-size: 14px } li { margin: 6px 0 } .card { background: #1a1517; border: 1px solid #3a2a2e; padding: 12px 16px; margin: 16px 0 }"
+
+priv fn shell(title: str, body: str) -> str {
+    "<html><head><title>$title</title><style>$SHELL</style></head><body><div class=\"wrap\">$body</div></body></html>"
+}
+
+priv fn entry_list(es: Vec<Entry>, reverse: bool, max: u64) -> str {
+    let out = "<ul>"
+    let n = es.len()
+    let shown: u64 = 0
+    for k in 0..n {
+        if shown >= max { break }
+        let e = es[if reverse { n - 1 - k } else { k }]
+        let label = if e.title.is_empty() { e.url.clone() } else { e.title.clone() }
+        out.push("<li><a href=\"${sangre.text.escape_html(e.url)}\">${sangre.text.escape_html(sangre.text.clip(label, 90))}</a> <span class=\"muted\">${sangre.text.escape_html(sangre.url.host_of(e.url))}</span></li>")
+        shown += 1
+    }
+    out.push("</ul>")
+    out
+}
+
+pub fn start(s: Store) -> str {
+    let marks = if s.bookmarks.is_empty() {
+        "<p class=\"muted\">Try <a href=\"https://example.com/\">example.com</a> · <a href=\"https://en.wikipedia.org/wiki/Web_browser\">Wikipedia</a> · <a href=\"https://docs.python.org/3/\">Python docs</a> · <a href=\"https://news.ycombinator.com/\">Hacker News</a></p>"
+    } else {
+        "<div class=\"card\" style=\"text-align: left\"><b>Bookmarks</b>${entry_list(s.bookmarks, false, 8)}</div>"
+    }
+    shell("Sangre", "<div style=\"text-align: center\"><img src=\"sangre:logo\" alt=\"Sangre\"><h1 style=\"font-size: 48px; margin: 8px 0 0 0\">Sangre</h1><p class=\"muted\" style=\"margin-top: 4px\">powered by zatoshi.dev</p><form action=\"https://html.duckduckgo.com/html/\" method=\"get\" style=\"margin: 28px 0\"><input type=\"text\" name=\"q\" size=\"50\" placeholder=\"Search with DuckDuckGo\" style=\"background: #1a1517; color: #ffffff; border: 1px solid #c8202f; padding: 8px 12px; font-size: 16px\"> <input type=\"submit\" value=\"Search\" style=\"background: #c8202f; color: #ffffff; border: 1px solid #c8202f; padding: 8px 14px; font-size: 16px\"></form>$marks<p class=\"muted\" style=\"margin-top: 36px\"><a href=\"sangre:bookmarks\">Bookmarks</a> · <a href=\"sangre:history\">History</a> · <a href=\"sangre:about\">About</a></p></div>")
+}
+
+pub fn about() -> str {
+    shell("About Sangre", "<h1>About Sangre</h1><p>Sangre 0.1 is a lightweight web browser with its own HTML parser, CSS engine, layout engine and software renderer, written in Blood.</p><div class=\"card\"><p>$DISCLAIMER</p></div><h2>Shortcuts</h2><ul><li>Ctrl+L: address bar</li><li>Ctrl+T: new tab</li><li>Ctrl+W: close tab</li><li>Ctrl+Tab: next tab</li><li>Ctrl+D: bookmark this page</li><li>Ctrl+R or F5: reload</li><li>Ctrl+E: reader mode</li><li>Alt+Left / Alt+Right: back / forward</li></ul><p class=\"muted\">Sangre does not run JavaScript. MIT licensed. powered by zatoshi.dev</p>")
+}
+
+pub fn bookmarks(s: Store) -> str {
+    let body = if s.bookmarks.is_empty() { "<p class=\"muted\">No bookmarks yet. Press Ctrl+D on a page to add one.</p>" } else { entry_list(s.bookmarks, false, 1000) }
+    shell("Bookmarks", "<h1>Bookmarks</h1>$body")
+}
+
+pub fn history(s: Store) -> str {
+    let body = if s.history.is_empty() { "<p class=\"muted\">No history yet.</p>" } else { entry_list(s.history, true, 200) }
+    shell("History", "<h1>History</h1>$body")
+}
+
+pub fn error(url: str, why: str) -> str {
+    shell("Could not load page", "<h1>Could not load this page</h1><p>${sangre.text.escape_html(url)}</p><div class=\"card\">${sangre.text.escape_html(why)}</div><p><a href=\"sangre:start\">Back to start</a></p>")
+}
+
+pub fn internal(url: str, s: Store) -> str {
+    match url {
+        "sangre:about" => about(),
+        "sangre:bookmarks" => bookmarks(s),
+        "sangre:history" => history(s),
+        _ => start(s),
+    }
+}

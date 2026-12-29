@@ -1,0 +1,433 @@
+namespace sangre.doc
+
+pub struct Link {
+    pub node: u64
+    pub text: str
+    pub href: str
+}
+
+pub struct Field {
+    pub node: u64
+    pub name: str
+    pub kind: str
+    pub value: str
+}
+
+pub struct Form {
+    pub node: u64
+    pub action: str
+    pub method: str
+    pub fields: Vec<Field>
+}
+
+pub struct Document {
+    pub url: str
+    pub base: str
+    pub status: u16 = 200
+    pub html: str
+    pub dom: sangre.html.Doc
+    pub title: str = ""
+    pub css: Vec<str> = []
+}
+
+pub fn from_html(url: str, status: u16, move html: str) -> Document {
+    let dom = sangre.html.parse(html)
+    let base = sangre.text.own(url)
+    if dom.first("base") is .Some(b) {
+        if dom.attr(b, "href") is .Some(h) {
+            let r = sangre.url.resolve(url, h)
+            if sangre.url.is_web(r) { base = r }
+        }
+    }
+    let title = dom.title()
+    Document { url: sangre.text.own(url), base: move base, status, html: move html, dom: move dom, title: move title }
+}
+
+pub fn from_text(url: str, status: u16, body: str) -> Document {
+    from_html(url, status, "<html><head><title>${sangre.text.escape_html(url)}</title></head><body><pre style=\"white-space: pre-wrap; background: none\">${sangre.text.escape_html(body)}</pre></body></html>")
+}
+
+priv fn skip(tag: str) -> bool {
+    match tag {
+        "script" | "style" | "head" | "title" | "template" | "svg" | "math" | "iframe" | "object" | "select" | "noscript" | "noembed" | "noframes" | "textarea" | "canvas" | "video" | "audio" | "datalist" => true,
+        _ => false,
+    }
+}
+
+priv fn blockish(tag: str) -> bool {
+    match tag {
+        "p" | "div" | "section" | "article" | "header" | "footer" | "nav" | "main" | "aside" | "ul" | "ol" | "li" | "dl" | "dt" | "dd" | "table" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "blockquote" | "form" | "figure" | "figcaption" | "hr" | "br" | "details" | "summary" | "fieldset" | "address" => true,
+        _ => false,
+    }
+}
+
+priv fn newline(mut out: str, n: u64) {
+    if out.is_empty() { return }
+    let have: u64 = 0
+    let i = out.len()
+    while i > 0 && out.byte(i - 1) == '\n' {
+        have += 1
+        i -= 1
+    }
+    while have < n {
+        out.push("\n")
+        have += 1
+    }
+}
+
+priv fn walk_text(d: sangre.html.Doc, id: u64, mut out: str, pre: bool) {
+    let nd = d.nodes[id]
+    if nd.kind == .Text {
+        if pre {
+            out.push(nd.text)
+            return
+        }
+        let t = sangre.text.collapse(nd.text)
+        if t.is_empty() {
+            if !nd.text.is_empty() && !out.is_empty() {
+                let last = out.byte(out.len() - 1)
+                if last != ' ' && last != '\n' { out.push(" ") }
+            }
+            return
+        }
+        if !out.is_empty() && sangre.text.is_space(nd.text.byte(0)) {
+            let last = out.byte(out.len() - 1)
+            if last != ' ' && last != '\n' { out.push(" ") }
+        }
+        out.push(t)
+        if sangre.text.is_space(nd.text.byte(nd.text.len() - 1)) { out.push(" ") }
+        return
+    }
+    let tag = nd.tag
+    if skip(tag) || d.has_attr(id, "hidden") { return }
+    if tag == "img" {
+        let alt = sangre.text.collapse(d.attr_or(id, "alt"))
+        if !alt.is_empty() { out.push("[$alt]") }
+        return
+    }
+    let b = blockish(tag)
+    let gap = match tag {
+        "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "blockquote" | "table" | "ul" | "ol" => 2,
+        _ => 1,
+    }
+    if b { newline(mut out, gap) }
+    match tag {
+        "h1" => out.push("# "),
+        "h2" => out.push("## "),
+        "h3" => out.push("### "),
+        "h4" | "h5" | "h6" => out.push("#### "),
+        "li" => out.push("- "),
+        "td" | "th" => {
+            if !out.is_empty() && out.byte(out.len() - 1) != '\n' { out.push(" | ") }
+        },
+        _ => {},
+    }
+    let p2 = pre || tag == "pre"
+    for ch in nd.children { walk_text(d, ch, mut out, p2) }
+    if b { newline(mut out, gap) }
+}
+
+pub fn text_of(d: sangre.html.Doc, id: u64) -> str {
+    let out = ""
+    walk_text(d, id, mut out, false)
+    let lines: Vec<str> = []
+    for ln in sangre.text.split(out, "\n") { lines.push(ln.trim_end()) }
+    std.text.join(lines, "\n").trim()
+}
+
+pub fn Document.text(doc: Document) -> str { text_of(doc.dom, 0) }
+
+pub fn unwrap_redirect(href: str) -> str {
+    let host = sangre.url.host_of(href)
+    if host == "duckduckgo.com" || host.ends_with(".duckduckgo.com") {
+        if sangre.url.query_param(href, "uddg") is .Some(t) {
+            if sangre.url.is_web(t) { return t }
+        }
+    }
+    sangre.text.own(href)
+}
+
+pub fn Document.href_of(doc: Document, node: u64) -> str {
+    let raw = doc.dom.attr_or(node, "href")
+    if raw.starts_with("sangre:") { return raw }
+    unwrap_redirect(sangre.url.resolve(doc.base, raw))
+}
+
+pub fn Document.links(doc: Document) -> Vec<Link> {
+    let out: Vec<Link> = []
+    for a in doc.dom.find_all("a") {
+        if !doc.dom.has_attr(a, "href") { continue }
+        let raw = doc.dom.attr_or(a, "href").trim()
+        if raw.is_empty() || raw.starts_with("#") || sangre.text.lower(raw).starts_with("javascript:") { continue }
+        let href = doc.href_of(a)
+        if href.is_empty() { continue }
+        let t = sangre.text.collapse(doc.dom.text_of(a))
+        if t.is_empty() {
+            for ch in doc.dom.nodes[a].children {
+                if doc.dom.nodes[ch].tag == "img" { t = sangre.text.collapse(doc.dom.attr_or(ch, "alt")) }
+            }
+        }
+        if t.is_empty() { t = sangre.text.collapse(doc.dom.attr_or(a, "title")) }
+        if t.is_empty() { t = sangre.text.collapse(doc.dom.attr_or(a, "aria-label")) }
+        out.push(Link { node: a, text: move t, href: move href })
+    }
+    out
+}
+
+pub fn field_value(d: sangre.html.Doc, id: u64) -> str {
+    let tag = d.nodes[id].tag
+    if tag == "textarea" { return d.attr(id, "value") ?? d.text_of(id) }
+    if tag == "select" {
+        let first: Option<str> = .None
+        for o in options(d, id) {
+            let v = d.attr(o, "value") ?? sangre.text.collapse(d.text_of(o))
+            if d.has_attr(o, "selected") { return v }
+            if first.is_none() { first = .Some(move v) }
+        }
+        return first ?? ""
+    }
+    d.attr_or(id, "value")
+}
+
+priv fn options(d: sangre.html.Doc, id: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for ch in d.nodes[id].children {
+        let t = d.nodes[ch].tag
+        if t == "option" { out.push(ch) }
+        if t == "optgroup" {
+            for o in d.nodes[ch].children {
+                if d.nodes[o].tag == "option" { out.push(o) }
+            }
+        }
+    }
+    out
+}
+
+pub fn field_kind(d: sangre.html.Doc, id: u64) -> str {
+    let tag = d.nodes[id].tag
+    if tag == "input" {
+        let t = sangre.text.lower(d.attr_or(id, "type"))
+        return if t.is_empty() { "text" } else { t }
+    }
+    if tag == "button" {
+        let t = sangre.text.lower(d.attr_or(id, "type"))
+        return if t.is_empty() { "submit" } else { t }
+    }
+    tag.clone()
+}
+
+pub fn Document.forms(doc: Document) -> Vec<Form> {
+    let d = doc.dom
+    let out: Vec<Form> = []
+    for f in d.find_all("form") {
+        let act = d.attr_or(f, "action")
+        let action = if act.is_empty() { sangre.url.without_frag(doc.url) } else { sangre.url.resolve(doc.base, act) }
+        let method = if sangre.text.lower(d.attr_or(f, "method")) == "post" { "POST" } else { "GET" }
+        let fields: Vec<Field> = []
+        for i in f + 1..d.nodes.len() {
+            let t = d.nodes[i].tag
+            if t == "input" || t == "textarea" || t == "select" || t == "button" {
+                if (d.ancestor(i, "form") ?? 0) == f {
+                    fields.push(Field { node: i, name: d.attr_or(i, "name"), kind: field_kind(d, i), value: field_value(d, i) })
+                }
+            }
+        }
+        out.push(Form { node: f, action: move action, method, fields: move fields })
+    }
+    out
+}
+
+pub fn Document.fill(mut doc: Document, form: u64, name: str, value: str) -> bool {
+    let fs = doc.forms()
+    if form >= fs.len() { return false }
+    for fl in fs[form].fields {
+        if fl.name == name || doc.dom.attr_or(fl.node, "id") == name {
+            doc.set_field(fl.node, value)
+            return true
+        }
+    }
+    false
+}
+
+pub fn Document.set_field(mut doc: Document, node: u64, value: str) {
+    let kind = field_kind(doc.dom, node)
+    if kind == "checkbox" || kind == "radio" {
+        let on = !(value.is_empty() || value == "false" || value == "off" || value == "0")
+        if on {
+            doc.dom.set_attr(node, "checked", "")
+        } else {
+            doc.dom.nodes[node].attrs.retain { a => a.name != "checked" }
+        }
+        return
+    }
+    if kind == "select" {
+        for o in options(doc.dom, node) {
+            let v = doc.dom.attr(o, "value") ?? sangre.text.collapse(doc.dom.text_of(o))
+            let label = sangre.text.collapse(doc.dom.text_of(o))
+            if v == value || label == value {
+                doc.dom.set_attr(o, "selected", "")
+            } else {
+                doc.dom.nodes[o].attrs.retain { a => a.name != "selected" }
+            }
+        }
+        return
+    }
+    doc.dom.set_attr(node, "value", value)
+}
+
+pub struct Submission {
+    pub url: str
+    pub method: str
+    pub body: str
+}
+
+pub fn Document.submission(doc: Document, form: u64) -> Option<Submission> {
+    let fs = doc.forms()
+    if form >= fs.len() { return .None }
+    let f = fs[form]
+    let q = ""
+    let sent_submit = false
+    for fl in f.fields {
+        if fl.name.is_empty() || doc.dom.has_attr(fl.node, "disabled") { continue }
+        let v = fl.value.clone()
+        match fl.kind {
+            "checkbox" | "radio" => {
+                if !doc.dom.has_attr(fl.node, "checked") { continue }
+                if v.is_empty() { v = "on" }
+            },
+            "submit" | "image" => {
+                if sent_submit { continue }
+                sent_submit = true
+            },
+            "button" | "reset" | "file" => continue,
+            _ => {},
+        }
+        if !q.is_empty() { q.push("&") }
+        q.push(sangre.text.form_encode(fl.name))
+        q.push("=")
+        q.push(sangre.text.form_encode(v))
+    }
+    if f.method == "POST" { return .Some(Submission { url: f.action.clone(), method: "POST", body: move q }) }
+    let target = sangre.url.without_frag(f.action)
+    if sangre.text.find(target, "?") is .Some(i) { target = sangre.text.sub(target, 0, i) }
+    .Some(Submission { url: "$target?$q", method: "GET", body: "" })
+}
+
+/// Stylesheet URLs referenced by <link rel=stylesheet>.
+pub fn Document.stylesheet_links(doc: Document) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in doc.dom.find_all("link") {
+        let rel = sangre.text.lower(doc.dom.attr_or(l, "rel"))
+        if !sangre.css.has_class(rel, "stylesheet") || rel.contains("alternate") { continue }
+        let media = doc.dom.attr_or(l, "media")
+        if !media.is_empty() && !sangre.css.media_ok(media, 1100) { continue }
+        let href = sangre.url.resolve(doc.base, doc.dom.attr_or(l, "href"))
+        if sangre.url.is_web(href) { out.push(move href) }
+    }
+    out
+}
+
+pub fn Document.sheet(doc: Document, vw: i64) -> sangre.css.Sheet {
+    let sh = sangre.css.Sheet { viewport: vw }
+    for c in doc.css { sh.add(c) }
+    for s in doc.dom.find_all("style") {
+        let media = doc.dom.attr_or(s, "media")
+        if !media.is_empty() && !sangre.css.media_ok(media, vw) { continue }
+        sh.add(doc.dom.text_of(s))
+    }
+    sh
+}
+
+pub fn Document.render(doc: Document, f: sangre.font.Fonts, width: i64) -> sangre.layout.Page {
+    let sh = doc.sheet(width)
+    let st = sangre.style.compute(doc.dom, sh)
+    sangre.layout.layout(doc.dom, st, f, width)
+}
+
+/// Picks the subtree most likely to hold the article body.
+pub fn main_node(d: sangre.html.Doc) -> u64 {
+    for tag in ["article", "main"] {
+        let best: u64 = 0
+        let bl: u64 = 0
+        for n in d.find_all(tag) {
+            let l = d.text_of(n).len()
+            if l > bl {
+                bl = l
+                best = n
+            }
+        }
+        if bl > 400 { return best }
+    }
+    let scores: Map<u64, u64> = Map.new()
+    for p in d.find_all("p") {
+        let l = sangre.text.collapse(d.text_of(p)).len()
+        if l < 40 { continue }
+        let par = d.nodes[p].parent
+        scores.insert(par, (scores.get(par) ?? 0) + l)
+        let gp = d.nodes[par].parent
+        if gp != 0 { scores.insert(gp, (scores.get(gp) ?? 0) + l / 2) }
+    }
+    let best: u64 = 0
+    let bs: u64 = 0
+    for k in scores.keys_view() {
+        let v = scores.get(k) ?? 0
+        if v > bs {
+            bs = v
+            best = k
+        }
+    }
+    best
+}
+
+priv fn reader_walk(doc: Document, id: u64, mut out: str) {
+    let d = doc.dom
+    let nd = d.nodes[id]
+    if nd.kind == .Text {
+        out.push(sangre.text.escape_html(nd.text))
+        return
+    }
+    let t = nd.tag
+    if skip(t) || d.has_attr(id, "hidden") { return }
+    match t {
+        "nav" | "aside" | "footer" | "form" | "button" | "input" | "header" | "menu" => return,
+        _ => {},
+    }
+    let cls = sangre.text.lower(d.attr_or(id, "class"))
+    if cls.contains("navbox") || cls.contains("mw-editsection") || cls.contains("sidebar") || cls.contains("cookie") || cls.contains("share") || cls.contains("advert") || cls.contains("reflist") || cls.contains("toc") { return }
+    if t == "img" {
+        let alt = sangre.text.collapse(d.attr_or(id, "alt"))
+        if !alt.is_empty() { out.push("<p><em>[image: ${sangre.text.escape_html(alt)}]</em></p>") }
+        return
+    }
+    if t == "br" || t == "hr" {
+        out.push("<$t>")
+        return
+    }
+    let keep = match t {
+        "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "li" | "pre" | "code" | "blockquote" | "em" | "strong" | "b" | "i" | "table" | "tr" | "td" | "th" | "dl" | "dt" | "dd" | "figure" | "figcaption" => t.clone(),
+        "a" => "a",
+        "div" | "section" => "div",
+        _ => "",
+    }
+    if keep == "a" {
+        let h = doc.href_of(id)
+        if sangre.url.is_web(h) {
+            out.push("<a href=\"${sangre.text.escape_html(h)}\">")
+        } else {
+            out.push("<a>")
+        }
+    } else if !keep.is_empty() {
+        out.push("<$keep>")
+    }
+    for ch in nd.children { reader_walk(doc, ch, mut out) }
+    if !keep.is_empty() { out.push("</$keep>") }
+}
+
+pub fn Document.reader_html(doc: Document) -> str {
+    let root = main_node(doc.dom)
+    let body = ""
+    reader_walk(doc, root, mut body)
+    let title = sangre.text.escape_html(if doc.title.is_empty() { doc.url.clone() } else { doc.title.clone() })
+    let host = sangre.text.escape_html(sangre.url.host_of(doc.url))
+    "<html><head><title>$title</title><style>body { background: #fbf7ef; color: #2b2620; font-size: 18px; line-height: 1.6; margin: 0 } .r { max-width: 720px; margin: 0 auto; padding: 32px 24px } .src { color: #8a7f70; font-size: 14px } h1 { font-size: 30px } a { color: #a3202c } pre { background: #f1ebdf; font-size: 14px; white-space: pre-wrap } code { background: #f1ebdf }</style></head><body><div class=\"r\"><h1>$title</h1><p class=\"src\">$host</p>$body</div></body></html>"
+}

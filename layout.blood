@@ -1,0 +1,779 @@
+namespace sangre.layout
+
+@derive(Copy, Eq)
+pub enum Op { Rect, Text, Image }
+
+pub struct Item {
+    pub op: Op
+    pub x: i64
+    pub y: i64
+    pub w: i64
+    pub h: i64
+    pub color: u32 = 0
+    pub text: str = ""
+    pub slot: u64 = 0
+    pub italic: bool = false
+    pub underline: bool = false
+    pub strike: bool = false
+    /// DOM node this item belongs to, for hit testing.
+    pub node: u64 = 0
+}
+
+pub struct Page {
+    pub items: Vec<Item> = []
+    pub width: i64 = 0
+    pub height: i64 = 0
+    pub bg: u32 = 0xffffff
+}
+
+priv struct Ctx {
+    items: Vec<Item> = []
+    depth: u64 = 0
+}
+
+priv struct Run {
+    text: str
+    w: i64
+    style: sangre.style.Style
+    node: u64
+    space: bool = false
+    brk: bool = false
+    box: bool = false
+    bw: i64 = 0
+    bh: i64 = 0
+    lead: i64 = 0
+    trail: i64 = 0
+}
+
+priv fn slot_of(f: sangre.font.Fonts, s: sangre.style.Style) -> u64 { f.slot(sangre.font.face_of(s), s.size) }
+
+priv fn transform(s: sangre.style.Style, t: str) -> str {
+    if s.upper { return std.text.upper(t) }
+    if s.lower { return std.text.lower(t) }
+    sangre.text.own(t)
+}
+
+priv fn rect(mut c: Ctx, x: i64, y: i64, w: i64, h: i64, color: u32, node: u64) -> u64 {
+    c.items.push(Item { op: .Rect, x, y, w, h, color, node })
+    c.items.len() - 1
+}
+
+priv fn text(mut c: Ctx, f: sangre.font.Fonts, x: i64, y: i64, move t: str, s: sangre.style.Style, node: u64) {
+    let slot = slot_of(f, s)
+    let w = f.width(slot, t)
+    c.items.push(Item { op: .Text, x, y, w, h: s.line_h(), color: s.color, text: move t, slot, italic: s.italic, underline: s.underline, strike: s.strike, node })
+}
+
+pub fn is_block(d: sangre.style.Display) -> bool {
+    match d {
+        .Inline | .InlineBlock | .None => false,
+        _ => true,
+    }
+}
+
+priv fn control_label(d: sangre.html.Doc, id: u64) -> str {
+    let tag = d.nodes[id].tag
+    if tag == "input" {
+        let ty = sangre.text.lower(d.attr_or(id, "type"))
+        let v = d.attr_or(id, "value")
+        if ty == "checkbox" || ty == "radio" { return if d.has_attr(id, "checked") { "[x]" } else { "[ ]" } }
+        if ty == "submit" { return if v.is_empty() { "Submit" } else { v } }
+        if ty == "reset" { return if v.is_empty() { "Reset" } else { v } }
+        if ty == "button" || ty == "image" { return if v.is_empty() { d.attr_or(id, "alt") } else { v } }
+        if ty == "password" && !v.is_empty() { return "*".repeat(v.len()) }
+        let shown = if v.is_empty() { d.attr_or(id, "placeholder") } else { v }
+        return sangre.text.clip(shown, 40)
+    }
+    if tag == "select" {
+        let first = ""
+        for o in d.nodes[id].children {
+            if d.nodes[o].tag == "option" {
+                let t = sangre.text.collapse(d.text_of(o))
+                if d.has_attr(o, "selected") { return "$t ▾" }
+                if first.is_empty() { first = t }
+            }
+        }
+        return "$first ▾"
+    }
+    if tag == "textarea" {
+        let v = d.attr(id, "value") ?? d.text_of(id)
+        return sangre.text.clip(sangre.text.collapse(v), 60)
+    }
+    if tag == "img" {
+        let alt = sangre.text.collapse(d.attr_or(id, "alt"))
+        return if alt.is_empty() { "" } else { "[${sangre.text.clip(alt, 60)}]" }
+    }
+    sangre.text.collapse(d.text_of(id))
+}
+
+priv fn is_control(tag: str) -> bool {
+    tag == "input" || tag == "select" || tag == "textarea" || tag == "img" || tag == "button"
+}
+
+priv fn control_size(d: sangre.html.Doc, f: sangre.font.Fonts, id: u64, s: sangre.style.Style) -> (i64, i64) {
+    let tag = d.nodes[id].tag
+    if tag == "img" && d.attr_or(id, "src") == "sangre:logo" { return (160, 160) }
+    let label = control_label(d, id)
+    if tag == "img" && label.is_empty() { return (0, 0) }
+    let w = f.width(slot_of(f, s), label) + s.pl + s.pr + 2 * s.border
+    if tag == "input" {
+        let ty = sangre.text.lower(d.attr_or(id, "type"))
+        if ty == "" || ty == "text" || ty == "search" || ty == "email" || ty == "password" || ty == "url" || ty == "number" || ty == "tel" {
+            let sz = sangre.text.parse_int(d.attr_or(id, "size")) ?? 20
+            let base = std.num.clamp(sz, 4, 60) * 8 + s.pl + s.pr
+            if s.width is .Px { v } {
+                w = std.num.clamp(v, 40, 800)
+            } else {
+                w = base
+            }
+        }
+    }
+    if tag == "textarea" { return (std.num.max(w, 300), s.line_h() * 3 + s.pt + s.pb) }
+    (w, s.line_h() + s.pt + s.pb + 2 * s.border)
+}
+
+priv fn draw_control(mut c: Ctx, d: sangre.html.Doc, f: sangre.font.Fonts, id: u64, s: sangre.style.Style, x: i64, y: i64, w: i64, h: i64) {
+    if w <= 0 || h <= 0 || s.hidden { return }
+    let tag = d.nodes[id].tag
+    if tag == "img" && d.attr_or(id, "src") == "sangre:logo" {
+        c.items.push(Item { op: .Image, x, y, w, h, node: id })
+        return
+    }
+    if s.border > 0 {
+        let _ = rect(mut c, x, y, w, h, s.border_color, id)
+        let _ = rect(mut c, x + s.border, y + s.border, w - 2 * s.border, h - 2 * s.border, s.bg ?? 0xffffff, id)
+    } else {
+        let _ = rect(mut c, x, y, w, h, s.bg ?? 0xffffff, id)
+        if s.bg.is_none() { c.items[c.items.len() - 1].color = 0xf3f3f3 }
+    }
+    let label = control_label(d, id)
+    let slot = slot_of(f, s)
+    let avail = w - s.pl - s.pr - 2 * s.border
+    let shown = fit(f, slot, label, avail)
+    let st = s
+    if tag == "input" && d.attr_or(id, "value").is_empty() && !d.attr_or(id, "placeholder").is_empty() { st.color = 0x888888 }
+    let ty = if tag == "textarea" { y + s.pt + s.border } else { y + (h - s.line_h()) / 2 }
+    text(mut c, f, x + s.pl + s.border, ty, move shown, st, id)
+}
+
+pub fn fit(f: sangre.font.Fonts, slot: u64, s: str, avail: i64) -> str {
+    if f.width(slot, s) <= avail { return sangre.text.own(s) }
+    let w: i64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let (ch, l) = sangre.text.scalar_at(s, i)
+        w += f.glyph(slot, ch).adv
+        if w > avail { break }
+        i += l
+    }
+    sangre.text.sub(s, 0, i)
+}
+
+priv fn add_text(mut runs: Vec<Run>, f: sangre.font.Fonts, t: str, s: sangre.style.Style, node: u64) {
+    let slot = slot_of(f, s)
+    let src = transform(s, t)
+    if s.pre {
+        let lines = sangre.text.split(src, "\n")
+        for k in 0..lines.len() {
+            if k > 0 { runs.push(Run { text: "", w: 0, style: s, node, brk: true }) }
+            let ln = lines[k].replace("\r", "")
+            if !ln.is_empty() {
+                let w = f.width(slot, ln)
+                runs.push(Run { text: move ln, w, style: s, node })
+            }
+        }
+        return
+    }
+    let n = src.len()
+    let i: u64 = 0
+    while i < n {
+        let sp = false
+        while i < n && sangre.text.is_space(src.byte(i)) {
+            sp = true
+            i += 1
+        }
+        let st = i
+        while i < n && !sangre.text.is_space(src.byte(i)) { i += 1 }
+        if i > st {
+            let word = sangre.text.sub(src, st, i)
+            let w = f.width(slot, word)
+            runs.push(Run { text: move word, w, style: s, node, space: sp })
+        } else if sp {
+            runs.push(Run { text: "", w: 0, style: s, node, space: true })
+        }
+    }
+}
+
+priv fn inline_runs(mut runs: Vec<Run>, d: sangre.html.Doc, st: sangre.style.Styled, f: sangre.font.Fonts, id: u64) {
+    let nd = d.nodes[id]
+    let s = st.styles[id]
+    if nd.kind == .Text {
+        add_text(mut runs, f, nd.text, s, nd.parent)
+        return
+    }
+    if s.display == .None { return }
+    if nd.tag == "br" {
+        runs.push(Run { text: "", w: 0, style: s, node: id, brk: true })
+        return
+    }
+    if is_control(nd.tag) {
+        let (w, h) = control_size(d, f, id, s)
+        if w > 0 { runs.push(Run { text: "", w, style: s, node: id, box: true, bw: w, bh: h }) }
+        return
+    }
+    let before = runs.len()
+    for ch in nd.children { inline_runs(mut runs, d, st, f, ch) }
+    if (s.display == .InlineBlock || s.display == .Inline) && runs.len() > before {
+        let (_, mr, _, ml) = margins(s, 0)
+        runs[before].lead += std.num.clamp(ml + s.pl, 0, 200)
+        let last = runs.len() - 1
+        runs[last].trail += std.num.clamp(mr + s.pr, 0, 200)
+    }
+}
+
+priv fn has_block_child(d: sangre.html.Doc, st: sangre.style.Styled, id: u64) -> bool {
+    for ch in d.nodes[id].children {
+        if d.nodes[ch].kind == .Element {
+            let dp = st.styles[ch].display
+            if is_block(dp) { return true }
+            if dp != .None && !is_control(d.nodes[ch].tag) && has_block_child(d, st, ch) { return true }
+        }
+    }
+    false
+}
+
+/// Lays out a sequence of inline runs and returns the height used.
+priv fn flow(mut c: Ctx, d: sangre.html.Doc, f: sangre.font.Fonts, runs: Vec<Run>, x: i64, y: i64, width: i64, align: sangre.style.Align) -> i64 {
+    if runs.is_empty() { return 0 }
+    let cy = y
+    let i: u64 = 0
+    let n = runs.len()
+    while i < n {
+        let start = i
+        let lw: i64 = 0
+        let lh: i64 = 0
+        let pending = false
+        let xs: Vec<i64> = []
+        let any = false
+        while i < n {
+            let r = runs[i]
+            if r.brk {
+                xs.push(lw)
+                if lh == 0 { lh = r.style.line_h() }
+                i += 1
+                any = true
+                break
+            }
+            if r.text.is_empty() && !r.box {
+                if r.space && any { pending = true }
+                xs.push(lw)
+                i += 1
+                continue
+            }
+            let slot = slot_of(f, r.style)
+            let gap = (if any && (r.space || pending) { f.glyph(slot, 32).adv } else { 0 }) + r.lead
+            if any && lw + gap + r.w > width && !r.style.pre && !r.style.nowrap { break }
+            xs.push(lw + gap)
+            lw += gap + r.w + r.trail
+            let rh = if r.box { r.bh + 2 } else { r.style.line_h() }
+            if rh > lh { lh = rh }
+            pending = false
+            any = true
+            i += 1
+        }
+        if !any { break }
+        let off = match align {
+            .Left => 0,
+            .Center => std.num.max((width - lw) / 2, 0),
+            .Right => std.num.max(width - lw, 0),
+        }
+        // Merge consecutive words of the same node into one text item.
+        let k = start
+        while k < i {
+            let r = runs[k]
+            if r.brk || (r.text.is_empty() && !r.box) {
+                k += 1
+                continue
+            }
+            let rx = x + off + xs[k - start]
+            if r.box {
+                draw_control(mut c, d, f, r.node, r.style, rx, cy + (lh - r.bh) / 2, r.bw, r.bh)
+                k += 1
+                continue
+            }
+            let buf = r.text.clone()
+            let end = xs[k - start] + r.w
+            let m = k + 1
+            while m < i {
+                let q = runs[m]
+                if q.brk || q.box || q.node != r.node { break }
+                if q.text.is_empty() {
+                    m += 1
+                    continue
+                }
+                let qx = xs[m - start]
+                if qx > end { buf.push(" ") }
+                buf.push(q.text)
+                end = qx + q.w
+                m += 1
+            }
+            if !r.style.hidden {
+                let ty = cy + (lh - r.style.line_h()) / 2
+                if r.style.bg is .Some(bg) {
+                    let _ = rect(mut c, rx, ty, end - xs[k - start], r.style.line_h(), bg, r.node)
+                }
+                text(mut c, f, rx, ty, move buf, r.style, r.node)
+            }
+            k = m
+        }
+        cy += lh
+    }
+    cy - y
+}
+
+priv fn margins(s: sangre.style.Style, base: i64) -> (i64, i64, i64, i64) {
+    (s.mt.resolve(base), s.mr.resolve(base), s.mb.resolve(base), s.ml.resolve(base))
+}
+
+priv fn box_width(s: sangre.style.Style, avail: i64) -> i64 {
+    let (_, mr, _, ml) = margins(s, avail)
+    let frame = s.pl + s.pr + 2 * s.border
+    let w = avail - ml - mr
+    if s.width != .Auto {
+        let v = s.width.resolve(avail)
+        w = if s.border_box { v } else { v + frame }
+    }
+    if s.max_width != .Auto {
+        let v = s.max_width.resolve(avail)
+        let m = if s.border_box { v } else { v + frame }
+        if v > 0 && w > m { w = m }
+    }
+    if s.min_width != .Auto {
+        let v = s.min_width.resolve(avail)
+        let m = if s.border_box { v } else { v + frame }
+        if w < m { w = m }
+    }
+    if w > avail && avail > 0 { w = avail }
+    std.num.max(w, frame + 1)
+}
+
+/// Lays out a block-level element. Returns the outer height including margins.
+priv fn block(mut c: Ctx, d: sangre.html.Doc, st: sangre.style.Styled, f: sangre.font.Fonts, id: u64, x: i64, y: i64, avail: i64) -> i64 {
+    let s = st.styles[id]
+    if s.display == .None { return 0 }
+    let nd = d.nodes[id]
+    let (mt, mr, mb, ml) = margins(s, avail)
+    if is_control(nd.tag) {
+        let (w, h) = control_size(d, f, id, s)
+        let bw = if s.width is .Pct { v } { avail * v / 100 } else { w }
+        let bx = if s.ml == .Auto && s.mr == .Auto { x + (avail - bw) / 2 } else { x + ml }
+        draw_control(mut c, d, f, id, s, bx, y + mt, bw, h)
+        return mt + h + mb
+    }
+    let w = box_width(s, avail)
+    let bx = x + ml
+    let centered = d.nodes[nd.parent].tag == "center" && s.width != .Auto
+    if (s.ml == .Auto && s.mr == .Auto) || centered {
+        bx = x + (avail - w) / 2
+    } else if s.ml == .Auto || s.float_right {
+        bx = x + avail - w - mr
+    }
+    let by = y + mt
+    let bg_at = c.items.len()
+    let border_at: u64 = 0
+    if !s.hidden && s.border > 0 { border_at = rect(mut c, bx, by, w, 0, s.border_color, id) }
+    let fill_at = c.items.len()
+    if !s.hidden && (s.bg.is_some() || s.border > 0) {
+        let _ = rect(mut c, bx + s.border, by + s.border, w - 2 * s.border, 0, s.bg ?? 0xffffff, id)
+    }
+    let cx = bx + s.border + s.pl
+    let cy = by + s.border + s.pt
+    let cw = std.num.max(w - s.pl - s.pr - 2 * s.border, 1)
+    if s.display == .ListItem && s.bullets && !s.hidden {
+        let p = nd.parent
+        let mark = "•"
+        if d.nodes[p].tag == "ol" {
+            let k: i64 = 0
+            for sib in d.nodes[p].children {
+                if d.nodes[sib].tag == "li" { k += 1 }
+                if sib == id { break }
+            }
+            mark = "$k."
+        }
+        let mw = f.width(slot_of(f, s), mark)
+        text(mut c, f, cx - mw - 6, cy, move mark, s, id)
+    }
+    c.depth += 1
+    let inner = if c.depth > 300 {
+        0
+    } else if s.display == .Flex && !s.column {
+        flex(mut c, d, st, f, id, cx, cy, cw)
+    } else if s.display == .Table {
+        table(mut c, d, st, f, id, cx, cy, cw)
+    } else if s.display == .Row {
+        row(mut c, d, st, f, id, cx, cy, cw, [])
+    } else {
+        children(mut c, d, st, f, id, cx, cy, cw)
+    }
+    c.depth -= 1
+    let frame_h = s.pt + s.pb + 2 * s.border
+    let h = inner + frame_h
+    if s.height is .Px { v } {
+        let want = if s.border_box { v } else { v + frame_h }
+        if want > h || inner == 0 { h = std.num.max(want, frame_h) }
+    }
+    if s.min_height is .Px { v } {
+        let want = if s.border_box { v } else { v + frame_h }
+        if want > h && want < 2000 { h = want }
+    }
+    if !s.hidden && s.border > 0 {
+        c.items[border_at].h = h
+        if s.bg.is_none() {
+            // Hollow border: replace the fill with four edges.
+            c.items[bg_at].h = s.border
+            c.items[fill_at].h = 0
+            let _ = rect(mut c, bx, by + h - s.border, w, s.border, s.border_color, id)
+            let _ = rect(mut c, bx, by, s.border, h, s.border_color, id)
+            let _ = rect(mut c, bx + w - s.border, by, s.border, h, s.border_color, id)
+        }
+    }
+    if !s.hidden && s.bg.is_some() { c.items[fill_at].h = h - 2 * s.border }
+    mt + h + mb
+}
+
+priv fn children(mut c: Ctx, d: sangre.html.Doc, st: sangre.style.Styled, f: sangre.font.Fonts, id: u64, x: i64, y: i64, w: i64) -> i64 {
+    let s = st.styles[id]
+    let cy = y
+    let runs: Vec<Run> = []
+    let prev_mb: i64 = 0
+    let fl: i64 = 0
+    let fr: i64 = 0
+    let fbottom = y
+    let closed_details = d.nodes[id].tag == "details" && !d.has_attr(id, "open")
+    for ch in d.nodes[id].children {
+        let nd = d.nodes[ch]
+        if closed_details && nd.tag != "summary" { continue }
+        let cs = st.styles[ch]
+        let blockish = nd.kind == .Element && (is_block(cs.display) || (cs.display != .None && !is_control(nd.tag) && has_block_child(d, st, ch)))
+        if blockish {
+            if !runs.is_empty() {
+                let h = flow(mut c, d, f, runs, x + fl, cy, w - fl - fr, s.align)
+                cy += h
+                if h > 0 { prev_mb = 0 }
+                runs.clear()
+            }
+            if (fl > 0 || fr > 0) && (cy >= fbottom || cs.clear) {
+                cy = std.num.max(cy, fbottom)
+                fl = 0
+                fr = 0
+            }
+            if (cs.float_left || cs.float_right) && cs.width != .Auto {
+                let (_, mr, _, ml) = margins(cs, w)
+                let fw = box_width(cs, w) + ml + mr
+                if fw < w * 3 / 4 {
+                    if fl + fr + fw > w {
+                        cy = std.num.max(cy, fbottom)
+                        fl = 0
+                        fr = 0
+                    }
+                    let fx = if cs.float_right { x + w - fr - fw } else { x + fl }
+                    let fh = block(mut c, d, st, f, ch, fx, cy, fw)
+                    fbottom = std.num.max(if fl > 0 || fr > 0 { fbottom } else { cy }, cy + fh)
+                    if cs.float_right { fr += fw } else { fl += fw }
+                    prev_mb = 0
+                    continue
+                }
+            }
+            let mt = cs.mt.resolve(w)
+            let collapse = if mt > 0 && prev_mb > 0 { std.num.min(mt, prev_mb) } else { 0 }
+            cy -= collapse
+            if fl > 0 || fr > 0 {
+                // Blocks next to a float share the row when they fit beside it.
+                let room = w - fl - fr
+                let (_, cmr, _, cml) = margins(cs, w)
+                let lx = x + fl - std.num.min(std.num.max(cml, 0), fl)
+                let lw = room + std.num.min(std.num.max(cml, 0), fl) + std.num.min(std.num.max(cmr, 0), fr)
+                cy += block(mut c, d, st, f, ch, lx, cy, lw)
+            } else {
+                cy += block(mut c, d, st, f, ch, x, cy, w)
+            }
+            prev_mb = cs.mb.resolve(w)
+            if s.display == .Flex && s.column { cy += s.gap }
+        } else {
+            inline_runs(mut runs, d, st, f, ch)
+        }
+    }
+    if !runs.is_empty() { cy += flow(mut c, d, f, runs, x + fl, cy, w - fl - fr, s.align) }
+    if fl > 0 || fr > 0 { cy = std.num.max(cy, fbottom) }
+    cy - y
+}
+
+/// Estimates the natural width of a subtree.
+priv fn natural(d: sangre.html.Doc, st: sangre.style.Styled, f: sangre.font.Fonts, id: u64, cap: i64) -> i64 {
+    let nd = d.nodes[id]
+    let s = st.styles[id]
+    if nd.kind == .Text {
+        let t = sangre.text.collapse(nd.text)
+        return f.width(slot_of(f, s), t)
+    }
+    if s.display == .None { return 0 }
+    if is_control(nd.tag) { return control_size(d, f, id, s).0 }
+    let frame = s.pl + s.pr + 2 * s.border
+    if s.width is .Px { v } { return if s.border_box { v } else { v + frame } }
+    let best: i64 = 0
+    let line: i64 = 0
+    let rowish = s.display == .Flex && !s.column
+    for ch in nd.children {
+        let cs = st.styles[ch]
+        let cw = natural(d, st, f, ch, cap)
+        if d.nodes[ch].kind == .Element && cs.display != .None {
+            let (_, mr, _, ml) = margins(cs, 0)
+            cw += std.num.max(ml, 0) + std.num.max(mr, 0)
+        }
+        if rowish {
+            line += cw + s.gap
+        } else if d.nodes[ch].kind == .Element && is_block(cs.display) {
+            best = std.num.max(best, cw)
+        } else {
+            line += cw + if line > 0 { 4 } else { 0 }
+        }
+        if line > cap || best > cap { break }
+    }
+    std.num.min(std.num.max(best, line) + frame, cap)
+}
+
+priv fn shift(mut c: Ctx, from: u64, to: u64, dx: i64, dy: i64) {
+    for k in from..to {
+        c.items[k].x += dx
+        c.items[k].y += dy
+    }
+}
+
+priv fn flex(mut c: Ctx, d: sangre.html.Doc, st: sangre.style.Styled, f: sangre.font.Fonts, id: u64, x: i64, y: i64, w: i64) -> i64 {
+    let s = st.styles[id]
+    let kids: Vec<u64> = []
+    for ch in d.nodes[id].children {
+        let nd = d.nodes[ch]
+        if nd.kind == .Text {
+            if !sangre.text.collapse(nd.text).is_empty() { kids.push(ch) }
+        } else if st.styles[ch].display != .None {
+            kids.push(ch)
+        }
+    }
+    if kids.is_empty() { return 0 }
+    let gap = s.gap
+    let cy = y
+    let i: u64 = 0
+    let grid = s.grid_cols > 1
+    while i < kids.len() {
+        let widths: Vec<i64> = []
+        let start = i
+        let used: i64 = 0
+        if grid {
+            let cols = s.grid_cols
+            let cw = std.num.max((w - gap * (cols - 1)) / cols, 20)
+            while i < kids.len() && widths.len().to_i64() < cols {
+                if cols == 2 && s.grid_first > 0 && s.grid_first < w / 2 {
+                    widths.push(if widths.is_empty() { s.grid_first } else { w - gap - s.grid_first })
+                    used += widths[widths.len() - 1] + if widths.len() > 1 { gap } else { 0 }
+                    i += 1
+                    continue
+                }
+                widths.push(cw)
+                used += cw + if widths.len() > 1 { gap } else { 0 }
+                i += 1
+            }
+        } else {
+            while i < kids.len() {
+                let k = kids[i]
+                let ks = st.styles[k]
+                let (_, mr, _, ml) = margins(ks, w)
+                let kw = natural(d, st, f, k, w) + if d.nodes[k].kind == .Element { ml + mr } else { 0 }
+                if d.nodes[k].kind == .Element {
+                    if ks.width is .Pct { v } { kw = w * v / 100 + ml + mr }
+                }
+                kw = std.num.max(kw, 1)
+                let add = kw + if widths.is_empty() { 0 } else { gap }
+                if !widths.is_empty() && used + add > w + 4 && (s.wrap || used + add > w * 3 / 2 || ks.nowrap) { break }
+                widths.push(kw)
+                used += add
+                i += 1
+            }
+            if widths.len() == 1 && d.nodes[kids[start]].kind == .Element && st.styles[kids[start]].width == .Auto && s.justify == .Start {
+                widths[0] = w
+                used = w
+            }
+            if used > w {
+                let total_gap = gap * (widths.len().to_i64() - 1)
+                let room = std.num.max(w - total_gap, 1)
+                let sum = std.num.max(used - total_gap, 1)
+                for k in 0..widths.len() { widths[k] = std.num.max(widths[k] * room / sum, 1) }
+                used = w
+            } else if used < w {
+                let grow: i64 = 0
+                for k in 0..widths.len() {
+                    let kid = kids[start + k]
+                    if d.nodes[kid].kind == .Element { grow += st.styles[kid].grow }
+                }
+                if grow > 0 {
+                    let extra = w - used
+                    for k in 0..widths.len() {
+                        let kid = kids[start + k]
+                        if d.nodes[kid].kind == .Element { widths[k] += extra * st.styles[kid].grow / grow }
+                    }
+                    used = w
+                }
+            }
+        }
+        let free = std.num.max(w - used, 0)
+        let cnt = widths.len().to_i64()
+        let cx = x
+        let step = gap
+        match s.justify {
+            .Start => {},
+            .Center => { cx += free / 2 },
+            .End => { cx += free },
+            .Between => { if cnt > 1 { step += free / (cnt - 1) } },
+        }
+        let lh: i64 = 0
+        let spans: Vec<(u64, u64, i64)> = []
+        for k in 0..widths.len() {
+            let kid = kids[start + k]
+            let from = c.items.len()
+            let h = if d.nodes[kid].kind == .Text {
+                let runs: Vec<Run> = []
+                inline_runs(mut runs, d, st, f, kid)
+                flow(mut c, d, f, runs, cx, cy, widths[k], s.align)
+            } else {
+                block(mut c, d, st, f, kid, cx, cy, widths[k])
+            }
+            spans.push((from, c.items.len(), h))
+            lh = std.num.max(lh, h)
+            cx += widths[k] + step
+        }
+        if s.center_items {
+            for sp in spans { shift(mut c, sp.0, sp.1, 0, (lh - sp.2) / 2) }
+        }
+        cy += lh
+        if i < kids.len() { cy += gap }
+    }
+    cy - y
+}
+
+priv fn table_rows(d: sangre.html.Doc, st: sangre.style.Styled, id: u64, mut rows: Vec<u64>) {
+    for ch in d.nodes[id].children {
+        if d.nodes[ch].kind != .Element || st.styles[ch].display == .None { continue }
+        let t = d.nodes[ch].tag
+        if t == "tr" {
+            rows.push(ch)
+        } else if t == "thead" || t == "tbody" || t == "tfoot" {
+            table_rows(d, st, ch, mut rows)
+        }
+    }
+}
+
+priv fn cells(d: sangre.html.Doc, st: sangre.style.Styled, tr: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for ch in d.nodes[tr].children {
+        let t = d.nodes[ch].tag
+        if (t == "td" || t == "th") && st.styles[ch].display != .None { out.push(ch) }
+    }
+    out
+}
+
+priv fn colspan(d: sangre.html.Doc, id: u64) -> u64 {
+    std.num.clamp(sangre.text.parse_int(d.attr_or(id, "colspan")) ?? 1, 1, 50).to_u64()
+}
+
+priv fn table(mut c: Ctx, d: sangre.html.Doc, st: sangre.style.Styled, f: sangre.font.Fonts, id: u64, x: i64, y: i64, w: i64) -> i64 {
+    let rows: Vec<u64> = []
+    table_rows(d, st, id, mut rows)
+    if rows.is_empty() { return children(mut c, d, st, f, id, x, y, w) }
+    let cols: Vec<i64> = []
+    for r in rows {
+        let cs = cells(d, st, r)
+        let k: u64 = 0
+        for cell in cs {
+            let span = colspan(d, cell)
+            if cols.len() < k + span {
+                let more = k + span - cols.len()
+                for _ in 0..more { cols.push(8) }
+            }
+            if span == 1 {
+                let nw = natural(d, st, f, cell, w)
+                if nw > cols[k] { cols[k] = nw }
+            }
+            k += span
+        }
+    }
+    let sum: i64 = 0
+    for v in cols { sum += std.num.max(v, 8) }
+    if sum > w || st.styles[id].width != .Auto {
+        for k in 0..cols.len() { cols[k] = std.num.max(std.num.max(cols[k], 8) * w / std.num.max(sum, 1), 8) }
+    }
+    let cy = y
+    for ch in d.nodes[id].children {
+        if d.nodes[ch].tag == "caption" { cy += block(mut c, d, st, f, ch, x, cy, w) }
+    }
+    for r in rows { cy += row(mut c, d, st, f, r, x, cy, w, cols) }
+    cy - y
+}
+
+priv fn row(mut c: Ctx, d: sangre.html.Doc, st: sangre.style.Styled, f: sangre.font.Fonts, id: u64, x: i64, y: i64, w: i64, cols: Vec<i64>) -> i64 {
+    let cs = cells(d, st, id)
+    if cs.is_empty() { return children(mut c, d, st, f, id, x, y, w) }
+    let s = st.styles[id]
+    let at = c.items.len()
+    if s.bg is .Some(bg) { let _ = rect(mut c, x, y, w, 0, bg, id) }
+    let cx = x
+    let h: i64 = 0
+    let col: u64 = 0
+    for k in 0..cs.len() {
+        let span = colspan(d, cs[k])
+        let cw: i64 = 0
+        for j in col..col + span {
+            cw += if j < cols.len() { cols[j] } else { std.num.max(w / cs.len().to_i64(), 8) }
+        }
+        col += span
+        let ch = block(mut c, d, st, f, cs[k], cx, y, cw)
+        h = std.num.max(h, ch)
+        cx += cw
+    }
+    if s.bg.is_some() { c.items[at].h = h }
+    h
+}
+
+pub fn layout(d: sangre.html.Doc, st: sangre.style.Styled, f: sangre.font.Fonts, width: i64) -> Page {
+    let c = Ctx {}
+    let bg: u32 = 0xffffff
+    if d.first("html") is .Some(h) {
+        if st.styles[h].bg is .Some(b) { bg = b }
+    }
+    if d.first("body") is .Some(b) {
+        if st.styles[b].bg is .Some(col) { bg = col }
+    }
+    let h = children(mut c, d, st, f, 0, 0, 0, width)
+    Page { items: move c.items, width, height: h, bg }
+}
+
+/// Finds the topmost DOM node at a page coordinate.
+pub fn Page.hit(p: Page, x: i64, y: i64) -> u64 {
+    let k = p.items.len()
+    while k > 0 {
+        k -= 1
+        let it = p.items[k]
+        if it.node != 0 && x >= it.x && x < it.x + it.w && y >= it.y && y < it.y + it.h { return it.node }
+    }
+    0
+}
+
+pub fn Page.y_of(p: Page, d: sangre.html.Doc, node: u64) -> Option<i64> {
+    for it in p.items {
+        let n = it.node
+        while n != 0 {
+            if n == node { return .Some(it.y) }
+            n = d.nodes[n].parent
+        }
+    }
+    .None
+}

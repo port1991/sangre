@@ -1,0 +1,262 @@
+namespace sangre.agent
+
+pub struct Bridge {
+    pub sessions: Vec<sangre.session.Session> = []
+    pub limits: sangre.net.Limits
+    pub max_sessions: u64 = 16
+}
+
+pub struct Outcome {
+    pub ok: bool
+    pub text: str
+}
+
+priv fn good(move t: str) -> Outcome { Outcome { ok: true, text: move t } }
+priv fn bad(move t: str) -> Outcome { Outcome { ok: false, text: move t } }
+
+pub struct Args {
+    pub session: str = "default"
+    pub url: str = ""
+    pub query: str = ""
+    pub index: i64 = -1
+    pub text: str = ""
+    pub form: i64 = 0
+    pub field: str = ""
+    pub value: str = ""
+    pub max_chars: i64 = 20000
+    pub reader: bool = false
+}
+
+pub fn Bridge.slot(mut b: Bridge, id: str) -> Option<u64> {
+    for i in 0..b.sessions.len() {
+        if b.sessions[i].id == id { return .Some(i) }
+    }
+    if b.sessions.len() >= b.max_sessions { return .None }
+    b.sessions.push(sangre.session.Session.new(id, b.limits))
+    .Some(b.sessions.len() - 1)
+}
+
+priv fn summary(s: sangre.session.Session) -> str {
+    let d = s.history[s.at]
+    "url: ${d.url}\nstatus: ${d.status}\ntitle: ${d.title}\nlinks: ${d.links().len()}\nforms: ${d.forms().len()}"
+}
+
+pub fn Bridge.call(mut b: Bridge, tool: str, a: Args) -> Outcome needs { http.Client, http.HostLookup, std.sys.Clock } {
+    if tool == "close_session" {
+        for i in 0..b.sessions.len() {
+            if b.sessions[i].id == a.session {
+                let _ = b.sessions.remove(i) ?? return bad("could not close session")
+                return good("closed session ${a.session}")
+            }
+        }
+        return bad("no session ${a.session}")
+    }
+    if tool == "list_sessions" {
+        let ids: Vec<str> = []
+        for s in b.sessions { ids.push(s.id.clone()) }
+        return good(std.text.join(ids, "\n"))
+    }
+    let .Some(k) = b.slot(a.session) else { return bad("session limit reached (${b.max_sessions}); close one first") }
+    if tool == "open" || tool == "search" {
+        let target = if tool == "search" {
+            if a.query.trim().is_empty() { return bad("query is required") }
+            sangre.url.search_url(a.query)
+        } else {
+            if a.url.trim().is_empty() { return bad("url is required") }
+            a.url.trim()
+        }
+        let r = try b.sessions[k].open(target)
+        if r is .Err(e) { return bad(e.message()) }
+        if tool == "search" { return good(results(b.sessions[k])) }
+        return good(summary(b.sessions[k]))
+    }
+    if b.sessions[k].is_empty() { return bad("no page is open in session ${a.session}; call open first") }
+    let at = b.sessions[k].at
+    match tool {
+        "read" => {
+            let d = b.sessions[k].history[at]
+            let t = if a.reader { sangre.doc.text_of(d.dom, sangre.doc.main_node(d.dom)) } else { d.text() }
+            let cap = std.num.clamp(a.max_chars, 100, 200000).to_u64()
+            good("${d.title}\n${d.url}\n\n${sangre.text.clip(t, cap)}")
+        },
+        "links" => {
+            let ls = b.sessions[k].history[at].links()
+            let out = ""
+            let filter = sangre.text.lower(a.text)
+            for i in 0..ls.len() {
+                if !filter.is_empty() && !sangre.text.lower(ls[i].text).contains(filter) && !sangre.text.lower(ls[i].href).contains(filter) { continue }
+                out.push("[$i] ${sangre.text.clip(ls[i].text, 100)} -> ${ls[i].href}\n")
+            }
+            good(if out.is_empty() { "no links" } else { out })
+        },
+        "click" => {
+            let ls = b.sessions[k].history[at].links()
+            let pick: i64 = a.index
+            if pick < 0 && !a.text.is_empty() {
+                let want = sangre.text.lower(a.text)
+                for i in 0..ls.len() {
+                    if sangre.text.lower(ls[i].text) == want {
+                        pick = i.to_i64()
+                        break
+                    }
+                }
+                if pick < 0 {
+                    for i in 0..ls.len() {
+                        if sangre.text.lower(ls[i].text).contains(want) {
+                            pick = i.to_i64()
+                            break
+                        }
+                    }
+                }
+            }
+            if pick < 0 || pick >= ls.len().to_i64() { return bad("no matching link") }
+            let href = ls[pick.to_u64()].href.clone()
+            let r = try b.sessions[k].open(href)
+            if r is .Err(e) { return bad(e.message()) }
+            good(summary(b.sessions[k]))
+        },
+        "forms" => {
+            let fs = b.sessions[k].history[at].forms()
+            let out = ""
+            for i in 0..fs.len() {
+                out.push("form $i: ${fs[i].method} ${fs[i].action}\n")
+                for fl in fs[i].fields {
+                    out.push("  ${fl.name} (${fl.kind}) = ${sangre.text.clip(fl.value, 80)}\n")
+                }
+            }
+            good(if out.is_empty() { "no forms" } else { out })
+        },
+        "fill" => {
+            if a.form < 0 || a.field.is_empty() { return bad("form index and field are required") }
+            if b.sessions[k].history[at].fill(a.form.to_u64(), a.field, a.value) {
+                good("filled ${a.field}")
+            } else {
+                bad("no field ${a.field} in form ${a.form}")
+            }
+        },
+        "submit" => {
+            if a.form < 0 { return bad("bad form index") }
+            let r = try b.sessions[k].submit(a.form.to_u64())
+            if r is .Err(e) { return bad(e.message()) }
+            good(summary(b.sessions[k]))
+        },
+        "back" => if b.sessions[k].back() { good(summary(b.sessions[k])) } else { bad("no earlier page") },
+        "forward" => if b.sessions[k].forward() { good(summary(b.sessions[k])) } else { bad("no later page") },
+        _ => bad("unknown tool $tool"),
+    }
+}
+
+priv fn results(s: sangre.session.Session) -> str {
+    let d = s.history[s.at]
+    let ls = d.links()
+    let out = ""
+    let n: u64 = 0
+    for i in 0..ls.len() {
+        let cls = d.dom.attr_or(ls[i].node, "class")
+        if cls.contains("result__a") && !ls[i].href.contains("duckduckgo.com/y.js") {
+            out.push("[$i] ${ls[i].text} -> ${ls[i].href}\n")
+            n += 1
+        }
+    }
+    if n == 0 { return "no results parsed from ${d.url} (status ${d.status})" }
+    out
+}
+
+priv struct Tool { name: str, desc: str, props: str, req: str }
+
+priv fn tool_json(t: Tool) -> str {
+    let name = t.name
+    let desc = t.desc
+    let props = t.props
+    let req = t.req
+    let sess = "\"session\":{\"type\":\"string\",\"description\":\"Session id; each agent uses its own. Defaults to default.\"}"
+    let all = if props.is_empty() { sess } else { "$props,$sess" }
+    "{\"name\":\"$name\",\"description\":${sangre.text.json_str(desc)},\"inputSchema\":{\"type\":\"object\",\"properties\":{$all},\"required\":[$req]}}"
+}
+
+pub fn tools_list() -> str {
+    let t: Vec<str> = [
+        tool_json(Tool { name: "open", desc: "Open an http or https URL in this session.", props: "\"url\":{\"type\":\"string\"}", req: "\"url\"" }),
+        tool_json(Tool { name: "read", desc: "Return the readable text of the current page.", props: "\"max_chars\":{\"type\":\"integer\"},\"reader\":{\"type\":\"boolean\",\"description\":\"Only the main article content.\"}", req: "" }),
+        tool_json(Tool { name: "links", desc: "List the links on the current page with their indexes.", props: "\"text\":{\"type\":\"string\",\"description\":\"Optional filter.\"}", req: "" }),
+        tool_json(Tool { name: "click", desc: "Follow a link by index or by its text.", props: "\"index\":{\"type\":\"integer\"},\"text\":{\"type\":\"string\"}", req: "" }),
+        tool_json(Tool { name: "forms", desc: "List the forms and fields on the current page.", props: "", req: "" }),
+        tool_json(Tool { name: "fill", desc: "Set a form field value.", props: "\"form\":{\"type\":\"integer\"},\"field\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}", req: "\"field\",\"value\"" }),
+        tool_json(Tool { name: "submit", desc: "Submit a form and open the response.", props: "\"form\":{\"type\":\"integer\"}", req: "" }),
+        tool_json(Tool { name: "back", desc: "Go back in this session's history.", props: "", req: "" }),
+        tool_json(Tool { name: "forward", desc: "Go forward in this session's history.", props: "", req: "" }),
+        tool_json(Tool { name: "search", desc: "Search the web with DuckDuckGo and list results.", props: "\"query\":{\"type\":\"string\"}", req: "\"query\"" }),
+        tool_json(Tool { name: "list_sessions", desc: "List open sessions.", props: "", req: "" }),
+        tool_json(Tool { name: "close_session", desc: "Close a session and free its memory.", props: "", req: "" }),
+    ]
+    "{\"tools\":[${std.text.join(t, ",")}]}"
+}
+
+priv fn read_args(c: std.json.Cursor) -> Args fails { std.json.Bad } {
+    Args {
+        session: c.str_or("session", "default")?,
+        url: c.str_or("url", "")?,
+        query: c.str_or("query", "")?,
+        index: c.i64_or("index", -1)?,
+        text: c.str_or("text", "")?,
+        form: c.i64_or("form", 0)?,
+        field: c.str_or("field", "")?,
+        value: c.str_or("value", "")?,
+        max_chars: c.i64_or("max_chars", 20000)?,
+        reader: c.bool_or("reader", false)?,
+    }
+}
+
+priv fn reply(id: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}" }
+priv fn error(id: str, code: i64, msg: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${sangre.text.json_str(msg)}}}" }
+
+/// Handles one JSON-RPC line. Returns "" for notifications.
+pub fn Bridge.handle(mut b: Bridge, line: str) -> str needs { http.Client, http.HostLookup, std.sys.Clock } {
+    let bytes = std.bytes.of_str(line)
+    let c = std.json.Cursor.new(bytes)
+    let kind = c.kind() ?? return error("null", -32700, "parse error")
+    if kind != .Object { return error("null", -32600, "invalid request") }
+    let id = ""
+    if (c.get_field("id") ?? .None) is .Some(ic) { id = std.text.from_utf8_lossy(ic.raw() ?? []) }
+    let method = c.str_or("method", "") ?? ""
+    if id.is_empty() { return "" }
+    match method {
+        "initialize" => {
+            let ver = "2025-06-18"
+            if (c.get_field("params") ?? .None) is .Some(p) {
+                let want = p.str_or("protocolVersion", "") ?? ""
+                if want == "2024-11-05" || want == "2025-03-26" || want == "2025-06-18" || want == "2025-11-25" { ver = want }
+            }
+            reply(id, "{\"protocolVersion\":\"$ver\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sangre\",\"version\":\"0.1.0\"},\"instructions\":\"Sangre is a headless text browser without JavaScript. Pass a distinct session id per agent.\"}")
+        },
+        "ping" => reply(id, "{}"),
+        "tools/list" => reply(id, tools_list()),
+        "tools/call" => {
+            let .Some(p) = c.get_field("params") ?? .None else { return error(id, -32602, "missing params") }
+            let name = p.str_or("name", "") ?? ""
+            let args = Args {}
+            if (p.get_field("arguments") ?? .None) is .Some(ac) {
+                args = read_args(ac) ?? return error(id, -32602, "invalid arguments")
+            }
+            let o = b.call(name, args)
+            let flag = if o.ok { "false" } else { "true" }
+            reply(id, "{\"content\":[{\"type\":\"text\",\"text\":${sangre.text.json_str(o.text)}}],\"isError\":$flag}")
+        },
+        _ => error(id, -32601, "method not found: $method"),
+    }
+}
+
+pub fn serve(limits: sangre.net.Limits) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio } {
+    let b = Bridge { limits }
+    let r = std.io.StdinLineReader.new(std.io.Options.bounded(1048576))
+    loop {
+        let next = r.next_line_bytes() ?? return 1
+        let .Some(raw) = move next else { return 0 }
+        let line = std.text.from_utf8_lossy(raw).trim()
+        if line.is_empty() { continue }
+        let out = b.handle(line)
+        if !out.is_empty() {
+            std.sys.Stdio.write_out("$out\n") ?? return 1
+        }
+    }
+}

@@ -1,0 +1,233 @@
+namespace sangre
+
+pub const USAGE: str = """
+Sangre 0.1 - a lightweight web browser built with Blood, by zatoshi.dev
+
+usage:
+  sangre [URL]                     open the browser window
+  sangre text URL                  print the readable text of a page
+  sangre links URL                 list the links on a page
+  sangre forms URL                 list the forms on a page
+  sangre search QUERY              search DuckDuckGo
+  sangre screenshot URL OUT.png    render a page to a PNG file
+  sangre layout URL                fetch, style and lay out a page; print timings
+  sangre agent                     interactive agent session on stdin
+  sangre mcp                       MCP server on stdio
+
+options:
+  --timeout MS       per-request timeout (default 15000)
+  --max-bytes N      maximum page size (default 4194304)
+  --max-redirects N  redirect limit (default 8)
+  --allow-private    allow local and private network hosts
+  --reader           reader mode for text and screenshot
+  --width N          viewport width for screenshot and layout (default 1200)
+  --height N         viewport height for screenshot (default 820)
+  --help, --version
+"""
+
+pub struct Opts {
+    pub cmd: str = ""
+    pub rest: Vec<str> = []
+    pub limits: sangre.net.Limits = sangre.net.Limits {}
+    pub reader: bool = false
+    pub width: i64 = 1200
+    pub height: i64 = 820
+    pub help: bool = false
+    pub version: bool = false
+    pub err: str = ""
+}
+
+pub fn parse_args(args: Vec<str>) -> Opts {
+    let o = Opts {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if a == "--help" || a == "-h" {
+            o.help = true
+        } else if a == "--version" || a == "-V" {
+            o.version = true
+        } else if a == "--allow-private" {
+            o.limits.allow_private = true
+        } else if a == "--reader" {
+            o.reader = true
+        } else if a == "--timeout" || a == "--max-bytes" || a == "--max-redirects" || a == "--width" || a == "--height" {
+            if i >= args.len() {
+                o.err = "$a needs a value"
+                return o
+            }
+            let v = sangre.text.parse_int(args[i]) ?? -1
+            i += 1
+            if v < 0 {
+                o.err = "$a needs a number"
+                return o
+            }
+            match a {
+                "--timeout" => { o.limits.timeout_ms = std.num.max(v, 100).to_u64() },
+                "--max-bytes" => { o.limits.max_bytes = std.num.max(v, 1024).to_u64() },
+                "--max-redirects" => { o.limits.max_redirects = v.to_u64() },
+                "--width" => { o.width = std.num.clamp(v, 320, 4000) },
+                _ => { o.height = std.num.clamp(v, 200, 8000) },
+            }
+        } else if a.starts_with("--") {
+            o.err = "unknown option $a"
+            return o
+        } else if o.cmd.is_empty() {
+            o.cmd = a.clone()
+        } else {
+            o.rest.push(a.clone())
+        }
+    }
+    o
+}
+
+priv fn out(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(s) ?? () }
+
+priv fn one_shot(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio } {
+    if o.rest.is_empty() {
+        std.sys.Stdio.eprintln("sangre ${o.cmd}: missing argument")
+        return 2
+    }
+    let b = sangre.agent.Bridge { limits: o.limits }
+    let arg = std.text.join(o.rest, " ")
+    let r = if o.cmd == "search" {
+        b.call("search", sangre.agent.Args { query: move arg })
+    } else {
+        let opened = b.call("open", sangre.agent.Args { url: sangre.url.from_input(arg) })
+        if !opened.ok {
+            opened
+        } else {
+            let tool = if o.cmd == "text" { "read" } else { o.cmd.clone() }
+            b.call(tool, sangre.agent.Args { reader: o.reader, max_chars: 200000 })
+        }
+    }
+    if r.ok {
+        out("${r.text.trim_end()}\n")
+        0
+    } else {
+        std.sys.Stdio.eprintln("sangre: ${r.text}")
+        1
+    }
+}
+
+priv fn screenshot(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+    if o.rest.len() < 2 {
+        std.sys.Stdio.eprintln("usage: sangre screenshot URL OUT.png")
+        return 2
+    }
+    let a = sangre.app.App.new(o.width, o.height, sangre.pages.Store {}, o.limits)
+    let target = sangre.url.from_input(o.rest[0])
+    if target != "sangre:start" { a.go(target, "GET", "") }
+    if o.reader { a.toggle_reader() }
+    let c = sangre.paint.Canvas.new(a.w, a.h)
+    a.draw(mut c)
+    std.sys.Fs.write(o.rest[1], c.png()) catch {
+        _ => {
+            std.sys.Stdio.eprintln("sangre: could not write ${o.rest[1]}")
+            return 1
+        }
+    }
+    out("wrote ${o.rest[1]}\n")
+    0
+}
+
+priv fn ms(t0: u64, t1: u64) -> u64 { (t1 - t0) / 1000000 }
+
+priv fn layout_cmd(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio } {
+    if o.rest.is_empty() {
+        std.sys.Stdio.eprintln("usage: sangre layout URL")
+        return 2
+    }
+    let t0 = std.sys.Clock.now()
+    let fonts = sangre.font.load()
+    let r = try sangre.session.load(sangre.url.from_input(o.rest[0]), "GET", "", o.limits, true)
+    let d = match move r {
+        .Ok(d) => move d,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("sangre: ${e.message()}")
+            return 1
+        },
+    }
+    let t1 = std.sys.Clock.now()
+    let p = d.render(fonts, o.width)
+    let t2 = std.sys.Clock.now()
+    let c = sangre.paint.Canvas.new(o.width, o.height)
+    c.fill(0, 0, c.w, c.h, p.bg)
+    sangre.paint.page(mut c, fonts, p, [], 0, 0, 0)
+    let t3 = std.sys.Clock.now()
+    out("{\"url\":${sangre.text.json_str(d.url)},\"status\":${d.status},\"nodes\":${d.dom.nodes.len()},\"items\":${p.items.len()},\"height\":${p.height},\"fetch_ms\":${ms(t0, t1)},\"layout_ms\":${ms(t1, t2)},\"paint_ms\":${ms(t2, t3)}}\n")
+    0
+}
+
+/// Line-oriented agent session: "open URL", "read", "links", "click 3", ...
+pub fn parse_line(line: str) -> (str, sangre.agent.Args) {
+    let t = line.trim()
+    let sp = sangre.text.find(t, " ") ?? t.len()
+    let cmd = sangre.text.sub(t, 0, sp)
+    let rest = if sp < t.len() { t[sp + 1..t.len()].trim() } else { "" }
+    let a = sangre.agent.Args {}
+    match cmd {
+        "open" => { a.url = move rest },
+        "search" => { a.query = move rest },
+        "links" => { a.text = move rest },
+        "read" => { a.reader = rest == "reader" },
+        "click" => {
+            if sangre.text.parse_int(rest) is .Some(n) { a.index = n } else { a.text = move rest }
+        },
+        "submit" => { a.form = sangre.text.parse_int(rest) ?? 0 },
+        "fill" => {
+            let ws = sangre.text.words(rest)
+            if ws.len() >= 2 {
+                a.form = sangre.text.parse_int(ws[0]) ?? 0
+                a.field = ws[1].clone()
+                let vals: Vec<str> = []
+                for k in 2..ws.len() { vals.push(ws[k].clone()) }
+                a.value = std.text.join(vals, " ")
+            }
+        },
+        _ => {},
+    }
+    (cmd, a)
+}
+
+priv fn agent_repl(limits: sangre.net.Limits) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio } {
+    let b = sangre.agent.Bridge { limits }
+    let r = std.io.StdinLineReader.new(std.io.Options.bounded(65536))
+    loop {
+        let next = r.next_line_bytes() ?? return 1
+        let .Some(raw) = move next else { return 0 }
+        let line = std.text.from_utf8_lossy(raw).trim()
+        if line.is_empty() { continue }
+        if line == "quit" || line == "exit" { return 0 }
+        let (cmd, args) = parse_line(line)
+        let o = b.call(cmd, args)
+        out("${if o.ok { "ok" } else { "error" }}\n${o.text.trim_end()}\n.\n")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let o = parse_args(std.os.args())
+        if !o.err.is_empty() {
+            std.sys.Stdio.eprintln("sangre: ${o.err}")
+            return 2
+        }
+        if o.help {
+            out(USAGE)
+            return 0
+        }
+        if o.version {
+            out("sangre 0.1.0\n")
+            return 0
+        }
+        match o.cmd {
+            "" => sangre.app.run("", o.limits),
+            "mcp" => sangre.agent.serve(o.limits),
+            "agent" => agent_repl(o.limits),
+            "text" | "links" | "forms" | "search" => one_shot(o),
+            "screenshot" => screenshot(o),
+            "layout" => layout_cmd(o),
+            _ => sangre.app.run(o.cmd, o.limits),
+        }
+    }
+}

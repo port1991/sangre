@@ -1,0 +1,185 @@
+namespace sangre.url
+
+pub struct Url {
+    pub scheme: str
+    pub host: str
+    pub path: str
+    pub query: str = ""
+    pub frag: str = ""
+}
+
+pub fn scheme_of(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == ':' { return if i == 0 { "" } else { sangre.text.lower(s[0..i]) } }
+        if !(sangre.text.is_alnum(b) || b == '+' || b == '-' || b == '.') { return "" }
+        i += 1
+    }
+    ""
+}
+
+pub fn parse(raw: str) -> Option<Url> {
+    let s = raw.trim()
+    let scheme = scheme_of(s)
+    if scheme.is_empty() { return .None }
+    let rest = sangre.text.sub(s, scheme.len() + 1, s.len())
+    if !rest.starts_with("//") { return .None }
+    let body = sangre.text.sub(rest, 2, rest.len())
+    let i: u64 = 0
+    while i < body.len() && body.byte(i) != '/' && body.byte(i) != '?' && body.byte(i) != '#' { i += 1 }
+    let host = sangre.text.lower(body[0..i])
+    if host.is_empty() { return .None }
+    let u = Url { scheme: move scheme, host: move host, path: "/" }
+    split_tail(mut u, body[i..body.len()])
+    .Some(move u)
+}
+
+priv fn split_tail(mut u: Url, tail: str) {
+    let t = sangre.text.own(tail)
+    if sangre.text.find(t, "#") is .Some(h) {
+        u.frag = sangre.text.sub(t, h + 1, t.len())
+        t = sangre.text.sub(t, 0, h)
+    }
+    if sangre.text.find(t, "?") is .Some(q) {
+        u.query = sangre.text.sub(t, q + 1, t.len())
+        t = sangre.text.sub(t, 0, q)
+    }
+    u.path = if t.is_empty() { "/" } else { normalize(t) }
+}
+
+pub fn normalize(path: str) -> str {
+    let parts = sangre.text.split(path, "/")
+    let out: Vec<str> = []
+    let n = parts.len()
+    for k in 0..n {
+        let p = parts[k]
+        if p == "." {
+            if k == n - 1 { out.push("") }
+        } else if p == ".." {
+            if out.len() > 1 { let _ = out.pop() ?? "" }
+            if k == n - 1 { out.push("") }
+        } else {
+            out.push(p.clone())
+        }
+    }
+    let r = std.text.join(out, "/")
+    if r.starts_with("/") { r } else { "/$r" }
+}
+
+pub fn Url.to_str(u: Url) -> str {
+    let s = "${u.scheme}://${u.host}${u.path}"
+    if !u.query.is_empty() {
+        s.push("?")
+        s.push(u.query)
+    }
+    if !u.frag.is_empty() {
+        s.push("#")
+        s.push(u.frag)
+    }
+    s
+}
+
+pub fn without_frag(s: str) -> str {
+    match sangre.text.find(s, "#") {
+        .Some(h) => sangre.text.sub(s, 0, h),
+        .None => sangre.text.own(s),
+    }
+}
+
+pub fn is_web(s: str) -> bool {
+    match parse(s) {
+        .Some(u) => u.scheme == "http" || u.scheme == "https",
+        .None => false,
+    }
+}
+
+priv fn clean(s: str) -> str {
+    let out = ""
+    let t = s.trim()
+    let hx = "0123456789ABCDEF"
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b == '\n' || b == '\r' || b == '\t' { continue }
+        if b == ' ' || b >= 0x80 {
+            out.push_byte('%')
+            out.push_byte(hx.byte((b >> 4).to_u64()) & 127)
+            out.push_byte(hx.byte((b & 15).to_u64()) & 127)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out
+}
+
+/// Resolves a reference against a base URL. Returns "" when it cannot be resolved.
+pub fn resolve(base: str, reference: str) -> str {
+    let r = clean(reference)
+    let sc = scheme_of(r)
+    if !sc.is_empty() {
+        return match parse(r) {
+            .Some(u) => u.to_str(),
+            .None => r,
+        }
+    }
+    let .Some(b) = parse(base) else { return "" }
+    if r.is_empty() { return without_frag(b.to_str()) }
+    if r.starts_with("//") { return resolve(base, "${b.scheme}:$r") }
+    let u = b.clone()
+    u.frag = ""
+    if r.starts_with("#") {
+        u.frag = sangre.text.sub(r, 1, r.len())
+        return u.to_str()
+    }
+    if r.starts_with("?") {
+        let p = u.path.clone()
+        u.query = ""
+        split_tail(mut u, "$p$r")
+        return u.to_str()
+    }
+    u.query = ""
+    if r.starts_with("/") {
+        split_tail(mut u, r)
+        return u.to_str()
+    }
+    let cut = (sangre.text.rfind(u.path, "/") ?? 0) + 1
+    let dir = sangre.text.sub(u.path, 0, cut)
+    split_tail(mut u, "$dir$r")
+    u.to_str()
+}
+
+pub const SEARCH_PREFIX: str = "https://html.duckduckgo.com/html/?q="
+
+pub fn search_url(q: str) -> str { "$SEARCH_PREFIX${sangre.text.form_encode(q.trim())}" }
+
+/// Turns address-bar input into a URL: a URL, a bare host, or a search.
+pub fn from_input(input: str) -> str {
+    let s = input.trim()
+    if s.is_empty() { return "sangre:start" }
+    if s.starts_with("sangre:") { return s }
+    if s.starts_with("about:") { return "sangre:${s[6..s.len()]}" }
+    let sc = scheme_of(s)
+    if sc == "http" || sc == "https" { return resolve(s, s) }
+    if !s.contains(" ") && s.contains(".") && !s.starts_with(".") && !s.ends_with(".") {
+        return resolve("https://x/", "https://$s")
+    }
+    if s.starts_with("localhost") { return resolve("http://x/", "http://$s") }
+    search_url(s)
+}
+
+pub fn host_of(s: str) -> str {
+    match parse(s) {
+        .Some(u) => u.host.clone(),
+        .None => "",
+    }
+}
+
+pub fn query_param(s: str, key: str) -> Option<str> {
+    let .Some(u) = parse(s) else { return .None }
+    for kv in sangre.text.split(u.query, "&") {
+        if sangre.text.find(kv, "=") is .Some(e) {
+            if kv[0..e] == key { return .Some(sangre.text.form_decode(kv[e + 1..kv.len()])) }
+        }
+    }
+    .None
+}

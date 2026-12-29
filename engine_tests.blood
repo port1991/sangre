@@ -1,0 +1,206 @@
+namespace sangre.tests
+
+test "text helpers" {
+    assert sangre.text.collapse("  a \n\t b  ") == "a b"
+    assert sangre.text.form_encode("a b&c") == "a+b%26c"
+    assert sangre.text.form_decode("a+b%26c") == "a b&c"
+    assert sangre.text.escape_html("<a&b>") == "&lt;a&amp;b&gt;"
+    assert sangre.text.parse_int("42") == .Some(42)
+    assert sangre.text.parse_int("x") == .None
+    assert sangre.text.lower("AbC") == "abc"
+}
+
+test "url resolution" {
+    let base = "https://example.org/docs/intro/page.html?x=1#top"
+    assert sangre.url.resolve(base, "next.html") == "https://example.org/docs/intro/next.html"
+    assert sangre.url.resolve(base, "../api/") == "https://example.org/docs/api/"
+    assert sangre.url.resolve(base, "/root") == "https://example.org/root"
+    assert sangre.url.resolve(base, "//cdn.example.org/a.css") == "https://cdn.example.org/a.css"
+    assert sangre.url.resolve(base, "a b.html") == "https://example.org/docs/intro/a%20b.html"
+    assert sangre.url.without_frag(base) == "https://example.org/docs/intro/page.html?x=1"
+    assert sangre.url.host_of(base) == "example.org"
+    assert sangre.url.query_param(base, "x") == .Some("1")
+    assert !sangre.url.is_web("javascript:alert(1)")
+    assert !sangre.url.is_web("file:///etc/passwd")
+}
+
+test "address bar input" {
+    assert sangre.url.from_input("example.com") == "https://example.com/"
+    assert sangre.url.from_input("http://example.com/x") == "http://example.com/x"
+    assert sangre.url.from_input("blood language") == "https://html.duckduckgo.com/html/?q=blood+language"
+    assert sangre.url.search_url(" c++ ") == "https://html.duckduckgo.com/html/?q=c%2B%2B"
+}
+
+test "html entities and attributes" {
+    assert sangre.html.decode_entities("a &amp; b &#65; &#x42; &nbsp;") == "a & b A B \u{a0}"
+    let d = sangre.html.parse("<a HREF='/x' data-k=v disabled>go</a>")
+    let a = d.first("a") ?? 0
+    assert d.attr_or(a, "href") == "/x"
+    assert d.attr_or(a, "data-k") == "v"
+    assert d.has_attr(a, "disabled")
+}
+
+test "html tree builder tolerates sloppy markup" {
+    let d = sangre.html.parse("<!doctype html><title>T &amp; U</title><!-- c --><p>one<p>two<ul><li>a<li>b</ul><script>if (a<b) {}</script><table><tr><td>1<td>2<tr><td>3</table>")
+    assert d.title() == "T & U"
+    let ps = d.find_all("p")
+    assert ps.len() == 2
+    assert d.text_of(ps[0]) == "one"
+    assert d.text_of(ps[1]) == "two"
+    let lis = d.find_all("li")
+    assert lis.len() == 2
+    assert d.nodes[lis[0]].parent == d.nodes[lis[1]].parent
+    let sc = d.first("script") ?? 0
+    assert d.text_of(sc) == "if (a<b) {}"
+    assert d.find_all("tr").len() == 2
+    assert d.find_all("td").len() == 3
+}
+
+test "unclosed head is closed by body content" {
+    let d = sangre.html.parse("<html><head><title>T</title><meta charset=utf-8><body><p>hi</p>")
+    let b = d.first("body") ?? 0
+    assert d.ancestor(b, "head") is .None
+    let e = sangre.html.parse("<head><title>T</title><div>x</div>")
+    assert e.ancestor(e.first("div") ?? 0, "head") is .None
+}
+
+test "html parser survives garbage" {
+    let junk = ["", "<", "<<<>>>", "<div", "</p></div>", "<a href='x", "<!-- open", "<style>", "&#xFFFFFFFF; &#0; &bogus;"]
+    for j in junk {
+        let d = sangre.html.parse(j)
+        assert d.nodes.len() >= 1
+    }
+}
+
+priv fn m(d: sangre.html.Doc, src: str, id: u64) -> bool {
+    sangre.css.matches(d, id, sangre.css.parse_selector(src) ?? sangre.css.Selector { parts: [] })
+}
+
+test "css selectors" {
+    let d = sangre.html.parse("<div id='main' class='box wide'><p class='x'>a</p><p data-k='v'>b</p><span>c</span></div>")
+    let ps = d.find_all("p")
+    assert m(d, "div.box p.x", ps[0])
+    assert m(d, "#main > p", ps[1])
+    assert m(d, "p[data-k=v]", ps[1])
+    assert !m(d, "p[data-k=v]", ps[0])
+    assert m(d, "p:first-child", ps[0])
+    assert m(d, "p + p", ps[1])
+    assert m(d, "p:not(.x)", ps[1])
+    assert sangre.css.parse_selector("p::before") is .None
+    assert sangre.css.has_class("box wide", "wide")
+    assert !sangre.css.has_class("boxer", "box")
+}
+
+test "css values and sheets" {
+    assert sangre.css.color("#ff0000") == .Some(0xff0000)
+    assert sangre.css.color("#0f0") == .Some(0x00ff00)
+    assert sangre.css.color("rgb(0, 0, 255)") == .Some(0x0000ff)
+    assert sangre.css.color("white") == .Some(0xffffff)
+    assert sangre.css.color("nonsense") == .None
+    assert (sangre.css.length("2em", 16, 1000) ?? .Auto).resolve(0) == 32
+    assert (sangre.css.length("50%", 16, 1000) ?? .Auto).resolve(800) == 400
+    assert (sangre.css.length("10vw", 16, 1000) ?? .Auto).resolve(0) == 100
+    let ds = sangre.css.parse_decls("color: red !important; margin: 0 auto")
+    assert ds.len() == 2
+    assert ds[0].important
+    let sh = sangre.css.Sheet { viewport: 1000 }
+    sh.add("/* c */ a, b { color: red } @media (max-width: 500px) { p { color: blue } } @media screen { i { color: green } }")
+    assert sh.rules.len() == 3
+    assert sangre.css.imports("@import url('base.css');").len() == 1
+}
+
+test "cascade and inheritance" {
+    let doc = sangre.doc.from_html("https://example.org/", 200, "<style>:root { --brand: #123456 } p { color: red } .a { color: blue } #b { color: green } .wrap { color: var(--brand); font-size: 20px } .hide { display: none }</style><div class='wrap'><span>x</span></div><p class='a'>1</p><p id='b' class='a'>2</p><p style='color: #000000'>3</p><p class='hide'>4</p>")
+    let st = sangre.style.compute(doc.dom, doc.sheet(1000))
+    let ps = doc.dom.find_all("p")
+    let sp = doc.dom.first("span") ?? 0
+    assert st.styles[sp].color == 0x123456
+    assert st.styles[sp].size == 20
+    assert st.styles[ps[0]].color == 0x0000ff
+    assert st.styles[ps[1]].color == 0x008000
+    assert st.styles[ps[2]].color == 0x000000
+    assert st.styles[ps[3]].display == .None
+    assert st.styles[ps[0]].display == .Block
+}
+
+priv fn find_text(p: sangre.layout.Page, t: str) -> Option<u64> {
+    for i in 0..p.items.len() {
+        if p.items[i].op == .Text && p.items[i].text.contains(t) { return .Some(i) }
+    }
+    .None
+}
+
+test "layout stacks blocks and wraps text" {
+    let f = sangre.font.load()
+    let doc = sangre.doc.from_html("https://example.org/", 200, "<body style='margin:0'><div style='padding:10px;margin-top:20px'>first</div><div style='width:100px'>alpha beta gamma delta epsilon zeta</div><div style='display:none'>secret</div></body>")
+    let p = doc.render(f, 800)
+    let a = find_text(p, "first") ?? 0
+    assert p.items[a].x == 10
+    assert p.items[a].y >= 30
+    let b = find_text(p, "alpha") ?? 0
+    let z = find_text(p, "zeta") ?? 0
+    assert p.items[b].y > p.items[a].y
+    assert p.items[z].y > p.items[b].y
+    assert find_text(p, "secret") == .None
+    assert p.hit(p.items[a].x + 2, p.items[a].y + 2) != 0
+}
+
+test "layout flex and tables" {
+    let f = sangre.font.load()
+    let doc = sangre.doc.from_html("https://example.org/", 200, "<div style='display:flex;gap:10px'><div>left</div><div>right</div></div><table><tr><td>c1</td><td>c2</td></tr><tr><td colspan='2'>wide</td></tr></table>")
+    let p = doc.render(f, 800)
+    let l = find_text(p, "left") ?? 0
+    let r = find_text(p, "right") ?? 0
+    assert p.items[l].y == p.items[r].y
+    assert p.items[r].x > p.items[l].x
+    let c1 = find_text(p, "c1") ?? 0
+    let c2 = find_text(p, "c2") ?? 0
+    let w = find_text(p, "wide") ?? 0
+    assert p.items[c1].y == p.items[c2].y
+    assert p.items[c2].x > p.items[c1].x
+    assert p.items[w].y > p.items[c1].y
+}
+
+test "paint and png" {
+    let c = sangre.paint.Canvas.new(4, 4)
+    c.fill(0, 0, 4, 4, 0xffffff)
+    c.clip(1, 1, 1, 1)
+    c.fill(0, 0, 4, 4, 0xff0000)
+    assert c.px[5] == 0xff0000
+    assert c.px[0] == 0xffffff
+    let png = c.png()
+    assert png[1] == 'P' && png[2] == 'N' && png[3] == 'G'
+    assert sangre.paint.crc32(b"123456789") == 0xcbf43926
+    assert sangre.font.unpack(sangre.data.LOGO).len() == 160 * 160 * 3
+    assert sangre.font.unpack(sangre.data.ICON).len() == 48 * 48 * 3
+}
+
+test "document text, links and forms" {
+    let doc = sangre.doc.from_html("https://example.org/dir/", 200, "<title>Doc</title><h1>Head</h1><p>Body <a href='x.html'>Next</a></p><script>nope()</script><form action='/find'><input name='q'><input type='hidden' name='k' value='1'></form><form method='post' action='/save'><textarea name='t'></textarea></form>")
+    let t = doc.text()
+    assert t.contains("Head") && t.contains("Body Next")
+    assert !t.contains("nope")
+    let ls = doc.links()
+    assert ls.len() == 1
+    assert ls[0].href == "https://example.org/dir/x.html"
+    assert doc.forms().len() == 2
+    assert doc.fill(0, "q", "hello world")
+    assert !doc.fill(0, "missing", "x")
+    let s = doc.submission(0) ?? sangre.doc.Submission { url: "", method: "", body: "" }
+    assert s.method == "GET"
+    assert s.url == "https://example.org/find?q=hello+world&k=1"
+    assert doc.fill(1, "t", "abc")
+    let s2 = doc.submission(1) ?? sangre.doc.Submission { url: "", method: "", body: "" }
+    assert s2.method == "POST"
+    assert s2.body == "t=abc"
+    assert sangre.doc.unwrap_redirect("https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2F") == "https://example.com/"
+}
+
+test "reader mode keeps the article" {
+    let body = "This is a long paragraph of article content that should survive reader mode. ".repeat(8)
+    let doc = sangre.doc.from_html("https://example.org/", 200, "<title>Story</title><nav><a href='/'>HomeLink</a></nav><article><h1>Story</h1><p>$body</p><p>$body</p></article><footer>FootLink</footer>")
+    let r = doc.reader_html()
+    assert r.contains("article content")
+    assert !r.contains("HomeLink")
+    assert !r.contains("FootLink")
+}

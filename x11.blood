@@ -1,0 +1,335 @@
+namespace sangre.x11
+
+@derive(Copy, Eq)
+pub enum Event {
+    Nothing
+    Expose
+    Resize { w: i64, h: i64 }
+    Click { x: i64, y: i64, button: u8 }
+    Wheel { dy: i64 }
+    Key { sym: u32, ctrl: bool, alt: bool, shift: bool }
+    Close
+}
+
+pub linear struct Window {
+    fd: std.os.Fd
+    win: u32
+    gc: u32
+    depth: u8
+    max_req: u64
+    wm_delete: u32
+    min_key: u8
+    per: u64
+    keysyms: Vec<u32>
+    buf: Vec<u8>
+    pub w: i64
+    pub h: i64
+}
+
+priv fn r16(b: Vec<u8>, i: u64) -> u64 { b[i].to_u64() | (b[i + 1].to_u64() << 8) }
+priv fn r32(b: Vec<u8>, i: u64) -> u32 { (r16(b, i) | (r16(b, i + 2) << 16)).to_u32() }
+priv fn s16(b: Vec<u8>, i: u64) -> i64 {
+    let v = r16(b, i).to_i64()
+    if v > 32767 { v - 65536 } else { v }
+}
+
+priv fn pad4(mut b: Vec<u8>) {
+    while b.len() % 4 != 0 { b.push(0) }
+}
+
+priv fn req(op: u8, data: u8, words: u64) -> Vec<u8> {
+    let b: Vec<u8> = [op, data]
+    b.push_u16_le(words.to_u16())
+    b
+}
+
+priv fn read_n(fd: std.os.Fd, n: u64) -> Vec<u8> needs { std.sys.Net } fails { std.sys.IoError } {
+    let out: Vec<u8> = []
+    let tmp = std.bytes.Bytes.new()
+    while out.len() < n {
+        tmp.clear()
+        let got = std.sys.Net.recv_upto(fd, mut tmp, n - out.len())?
+        if got == 0 { return out }
+        out.push_bytes(tmp.view_of())
+    }
+    out
+}
+
+/// Finds the MIT-MAGIC-COOKIE-1 for this display in an Xauthority file.
+pub fn cookie(auth: Vec<u8>, display: str) -> Vec<u8> {
+    let i: u64 = 0
+    let n = auth.len()
+    let any: Vec<u8> = []
+    while i + 2 <= n {
+        i += 2
+        let fields: Vec<Vec<u8>> = []
+        for _ in 0..4 {
+            if i + 2 > n { return any }
+            let l = (auth[i].to_u64() << 8) | auth[i + 1].to_u64()
+            i += 2
+            if i + l > n { return any }
+            fields.push(auth.slice(i, i + l))
+            i += l
+        }
+        let num = std.text.from_utf8_lossy(fields[1])
+        let name = std.text.from_utf8_lossy(fields[2])
+        if name == "MIT-MAGIC-COOKIE-1" {
+            if num == display { return fields[3].clone() }
+            if any.is_empty() { any = fields[3].clone() }
+        }
+    }
+    any
+}
+
+priv fn intern(fd: std.os.Fd, name: str) -> u32 needs { std.sys.Net } fails { std.sys.IoError } {
+    let words = 2 + (name.len() + 3) / 4
+    let b = req(16, 0, words)
+    b.push_u16_le(name.len().to_u16())
+    b.push_u16_le(0)
+    b.push_str(name)
+    pad4(mut b)
+    std.sys.Net.send(fd, b)?
+    let r = read_n(fd, 32)?
+    if r.len() < 32 || r[0] != 1 { return 0 }
+    r32(r, 8)
+}
+
+priv fn property(fd: std.os.Fd, win: u32, prop: u32, kind: u32, format: u8, count: u64, data: Vec<u8>) needs { std.sys.Net } fails { std.sys.IoError } {
+    let words = 6 + (data.len() + 3) / 4
+    let b = req(18, 0, words)
+    b.push_u32_le(win)
+    b.push_u32_le(prop)
+    b.push_u32_le(kind)
+    b.push(format)
+    b.push(0)
+    b.push(0)
+    b.push(0)
+    b.push_u32_le(count.to_u32())
+    b.push_bytes(data)
+    pad4(mut b)
+    std.sys.Net.send(fd, b)?
+}
+
+pub fn open(title: str, w: i64, h: i64, icon: Vec<u8>) -> Option<Window> needs { std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Fs } {
+    let .Some(disp) = std.sys.Env.var("DISPLAY") else { return .None }
+    let .Some(colon) = sangre.text.rfind(disp, ":") else { return .None }
+    let rest = sangre.text.sub(disp, colon + 1, disp.len())
+    let num = sangre.text.sub(rest, 0, sangre.text.find(rest, ".") ?? rest.len())
+    let fd = std.sys.Unix.connect("/tmp/.X11-unix/X$num") ?? return .None
+    let authp = std.sys.Env.var("XAUTHORITY") ?? "${std.sys.Env.var("HOME") ?? ""}/.Xauthority"
+    let auth = std.sys.Fs.read(authp) ?? []
+    let ck = cookie(auth, num)
+    let r = try setup(fd, ck, title, w, h, icon)
+    match move r {
+        .Ok(info) => {
+            if info.win == 0 {
+                std.sys.Net.close_quiet(move fd)
+                return .None
+            }
+            .Some(Window { fd: move fd, win: info.win, gc: info.gc, depth: info.depth, max_req: info.max_req, wm_delete: info.wm_delete, min_key: info.min_key, per: info.per, keysyms: info.keysyms.clone(), buf: [], w, h })
+        },
+        .Err(_) => {
+            std.sys.Net.close_quiet(move fd)
+            .None
+        },
+    }
+}
+
+priv struct Info {
+    win: u32 = 0
+    gc: u32 = 0
+    depth: u8 = 24
+    max_req: u64 = 0
+    wm_delete: u32 = 0
+    min_key: u8 = 8
+    per: u64 = 0
+    keysyms: Vec<u32> = []
+}
+
+priv fn setup(fd: std.os.Fd, ck: Vec<u8>, title: str, w: i64, h: i64, icon: Vec<u8>) -> Info needs { std.sys.Net } fails { std.sys.IoError } {
+    let name = if ck.is_empty() { "" } else { "MIT-MAGIC-COOKIE-1" }
+    let b: Vec<u8> = ['l', 0]
+    b.push_u16_le(11)
+    b.push_u16_le(0)
+    b.push_u16_le(name.len().to_u16())
+    b.push_u16_le(ck.len().to_u16())
+    b.push_u16_le(0)
+    b.push_str(name)
+    pad4(mut b)
+    b.push_bytes(ck)
+    pad4(mut b)
+    std.sys.Net.send(fd, b)?
+    let head = read_n(fd, 8)?
+    if head.len() < 8 || head[0] != 1 { return Info {} }
+    let body = read_n(fd, r16(head, 6) * 4)?
+    if body.len() < 32 { return Info {} }
+    let base = r32(body, 4)
+    let vendor = r16(body, 16)
+    let max_req = r16(body, 18)
+    let nfmt = body[21].to_u64()
+    let min_key = body[26]
+    let max_key = body[27]
+    let scr = 32 + ((vendor + 3) / 4) * 4 + nfmt * 8
+    if scr + 40 > body.len() { return Info {} }
+    let root = r32(body, scr)
+    let visual = r32(body, scr + 32)
+    let depth = body[scr + 38]
+    if depth != 24 && depth != 32 { return Info {} }
+
+    let wm_protocols = intern(fd, "WM_PROTOCOLS")?
+    let wm_delete = intern(fd, "WM_DELETE_WINDOW")?
+    let net_icon = intern(fd, "_NET_WM_ICON")?
+    let net_name = intern(fd, "_NET_WM_NAME")?
+    let utf8 = intern(fd, "UTF8_STRING")?
+
+    let count = max_key.to_u64() - min_key.to_u64() + 1
+    let km = req(101, 0, 2)
+    km.push(min_key)
+    km.push(count.to_u8())
+    km.push_u16_le(0)
+    std.sys.Net.send(fd, km)?
+    let kh = read_n(fd, 32)?
+    if kh.len() < 32 || kh[0] != 1 { return Info {} }
+    let per = kh[1].to_u64()
+    let kd = read_n(fd, r32(kh, 4).to_u64() * 4)?
+    let keysyms: Vec<u32> = []
+    let i: u64 = 0
+    while i + 4 <= kd.len() {
+        keysyms.push(r32(kd, i))
+        i += 4
+    }
+
+    let win = base | 1
+    let gc = base | 2
+    let cw = req(1, depth, 10)
+    cw.push_u32_le(win)
+    cw.push_u32_le(root)
+    cw.push_u16_le(0)
+    cw.push_u16_le(0)
+    cw.push_u16_le(w.to_u16())
+    cw.push_u16_le(h.to_u16())
+    cw.push_u16_le(0)
+    cw.push_u16_le(1)
+    cw.push_u32_le(visual)
+    // background pixel + event mask
+    cw.push_u32_le(0x0002 | 0x0800)
+    cw.push_u32_le(0x0d0b0c)
+    // KeyPress, ButtonPress, Exposure, StructureNotify
+    cw.push_u32_le(0x0001 | 0x0004 | 0x8000 | 0x20000)
+    std.sys.Net.send(fd, cw)?
+
+    let g = req(55, 0, 4)
+    g.push_u32_le(gc)
+    g.push_u32_le(win)
+    g.push_u32_le(0)
+    std.sys.Net.send(fd, g)?
+
+    let tb = std.bytes.of_str(title)
+    property(fd, win, 39, 31, 8, tb.len(), tb)?
+    property(fd, win, net_name, utf8, 8, tb.len(), tb)?
+    let cls = std.bytes.of_str("sangre")
+    cls.push(0)
+    cls.push_str("Sangre")
+    cls.push(0)
+    property(fd, win, 67, 31, 8, cls.len(), cls)?
+    let del: Vec<u8> = []
+    del.push_u32_le(wm_delete)
+    property(fd, win, wm_protocols, 4, 32, 1, del)?
+    if icon.len() >= 48 * 48 * 3 {
+        let ic: Vec<u8> = []
+        ic.push_u32_le(48)
+        ic.push_u32_le(48)
+        for p in 0..48 * 48 {
+            let at = p * 3
+            ic.push_u32_le(0xff000000 | (icon[at].to_u32() << 16) | (icon[at + 1].to_u32() << 8) | icon[at + 2].to_u32())
+        }
+        property(fd, win, net_icon, 6, 32, 2 + 48 * 48, ic)?
+    }
+    let m = req(8, 0, 2)
+    m.push_u32_le(win)
+    std.sys.Net.send(fd, m)?
+    Info { win, gc, depth, max_req, wm_delete, min_key, per, keysyms: move keysyms }
+}
+
+pub fn Window.present(win: Window, c: sangre.paint.Canvas) needs { std.sys.Net } {
+    let row_bytes = (c.w * 4).to_u64()
+    let limit = win.max_req * 4 - 24
+    let rows = std.num.max(limit / row_bytes, 1).to_i64()
+    let y: i64 = 0
+    while y < c.h {
+        let n = std.num.min(rows, c.h - y)
+        let bytes = row_bytes * n.to_u64()
+        let b = req(72, 2, 6 + bytes / 4)
+        b.reserve(bytes + 20)
+        b.push_u32_le(win.win)
+        b.push_u32_le(win.gc)
+        b.push_u16_le(c.w.to_u16())
+        b.push_u16_le(n.to_u16())
+        b.push_u16_le(0)
+        b.push_u16_le(y.to_u16())
+        b.push(0)
+        b.push(win.depth)
+        b.push_u16_le(0)
+        let start = (y * c.w).to_u64()
+        for k in start..start + (n * c.w).to_u64() { b.push_u32_le(c.px[k]) }
+        std.sys.Net.send(win.fd, b) ?? ()
+        y += n
+    }
+}
+
+priv fn decode(win: Window, e: Vec<u8>) -> Event {
+    let code = e[0] & 0x7f
+    if code == 12 { return .Expose }
+    if code == 22 {
+        if r32(e, 8) != win.win { return .Nothing }
+        return .Resize { w: r16(e, 20).to_i64(), h: r16(e, 22).to_i64() }
+    }
+    if code == 4 {
+        let btn = e[1]
+        if btn == 4 { return .Wheel { dy: -60 } }
+        if btn == 5 { return .Wheel { dy: 60 } }
+        return .Click { x: s16(e, 24), y: s16(e, 26), button: btn }
+    }
+    if code == 2 {
+        let kc = e[1]
+        if kc < win.min_key || win.per == 0 { return .Nothing }
+        let state = r16(e, 28)
+        let shift = (state & 1) != 0
+        let lock = (state & 2) != 0
+        let at = (kc - win.min_key).to_u64() * win.per
+        if at >= win.keysyms.len() { return .Nothing }
+        let sym = win.keysyms[at]
+        if shift && win.per > 1 && at + 1 < win.keysyms.len() && win.keysyms[at + 1] != 0 { sym = win.keysyms[at + 1] }
+        if lock && sym >= 97 && sym <= 122 { sym -= 32 }
+        return .Key { sym, ctrl: (state & 4) != 0, alt: (state & 8) != 0, shift }
+    }
+    if code == 33 && r32(e, 12) == win.wm_delete { return .Close }
+    .Nothing
+}
+
+/// Waits for the next batch of events.
+pub fn Window.next(mut win: Window) -> Vec<Event> needs { std.sys.Net } {
+    let tmp = std.bytes.Bytes.new()
+    let got = std.sys.Net.recv_upto(win.fd, mut tmp, 4096) ?? 0
+    if got == 0 { return [Event.Close] }
+    win.buf.push_bytes(tmp.view_of())
+    let out: Vec<Event> = []
+    let i: u64 = 0
+    while i + 32 <= win.buf.len() {
+        let e = win.buf.slice(i, i + 32)
+        let ev = decode(win, e)
+        if ev is .Resize { w, h } {
+            win.w = w
+            win.h = h
+        }
+        if ev != .Nothing { out.push(ev) }
+        i += 32
+    }
+    win.buf.drop_front(i)
+    out
+}
+
+pub fn Window.close(move win: Window) needs { std.sys.Net } {
+    let Window { fd, .. } = move win
+    std.sys.Net.close_quiet(move fd)
+}

@@ -1,0 +1,10 @@
+https://example.com/
+https://en.wikipedia.org/wiki/Web_browser
+https://en.wikipedia.org/wiki/Hypertext_Transfer_Protocol
+https://docs.python.org/3/tutorial/introduction.html
+https://news.ycombinator.com/
+https://www.rfc-editor.org/rfc/rfc9110.html
+https://developer.mozilla.org/en-US/docs/Web/HTML
+https://www.w3.org/Style/Examples/011/firstcss.en.html
+https://go.dev/doc/effective_go
+https://doc.rust-lang.org/book/ch01-01-installation.html

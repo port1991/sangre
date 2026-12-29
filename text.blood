@@ -1,0 +1,196 @@
+namespace sangre.text
+
+pub fn own(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    out.push(s)
+    out
+}
+
+pub fn sub(s: str, a: u64, b: u64) -> str {
+    if b <= a { return "" }
+    own(s[a..b])
+}
+
+pub fn lower(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let i: u64 = 0
+    let st: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            out.push(s[st..i])
+            out.push_byte(b + 32)
+            st = i + 1
+        }
+        i += 1
+    }
+    out.push(s[st..s.len()])
+    out
+}
+
+pub fn is_space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' || b == 12 }
+
+pub fn is_alpha(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+pub fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+pub fn is_alnum(b: u8) -> bool { is_alpha(b) || is_digit(b) }
+
+pub fn find(s: str, needle: str) -> Option<u64> {
+    match try s.find(needle) {
+        .Ok(i) => .Some(i),
+        .Err(_) => .None,
+    }
+}
+
+pub fn find_from(s: str, needle: str, from: u64) -> Option<u64> {
+    if from > s.len() { return .None }
+    match try s.find_from(needle, from) {
+        .Ok(i) => .Some(i),
+        .Err(_) => .None,
+    }
+}
+
+pub fn rfind(s: str, needle: str) -> Option<u64> {
+    match try s.rfind(needle) {
+        .Ok(i) => .Some(i),
+        .Err(_) => .None,
+    }
+}
+
+pub fn byte_at(s: str, i: u64) -> u8 {
+    if i < s.len() { s.byte(i) } else { 0 }
+}
+
+/// Splits on ASCII whitespace.
+pub fn words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        while i < n && is_space(s.byte(i)) { i += 1 }
+        let st = i
+        while i < n && !is_space(s.byte(i)) { i += 1 }
+        if i > st { out.push(sub(s, st, i)) }
+    }
+    out
+}
+
+/// Collapses runs of whitespace into single spaces and trims the ends.
+pub fn collapse(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        while i < n && is_space(s.byte(i)) { i += 1 }
+        let st = i
+        while i < n && !is_space(s.byte(i)) { i += 1 }
+        if i > st {
+            if !out.is_empty() { out.push(" ") }
+            out.push(s[st..i])
+        }
+    }
+    out
+}
+
+pub fn split(s: str, sep: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while find_from(s, sep, at) is .Some(i) {
+        out.push(sub(s, at, i))
+        at = i + sep.len()
+    }
+    out.push(sub(s, at, s.len()))
+    out
+}
+
+pub fn escape_html(s: str) -> str {
+    let out = std.text.with_capacity(s.len() + 16)
+    let i: u64 = 0
+    let st: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        let rep = if b == '&' { "&amp;" } else if b == '<' { "&lt;" } else if b == '>' { "&gt;" } else if b == '"' { "&quot;" } else { "" }
+        if !rep.is_empty() {
+            out.push(s[st..i])
+            out.push(rep)
+            st = i + 1
+        }
+        i += 1
+    }
+    out.push(s[st..s.len()])
+    out
+}
+
+pub fn hex_val(b: u8) -> i64 {
+    if b >= '0' && b <= '9' { return (b - '0').to_i64() }
+    if b >= 'a' && b <= 'f' { return (b - 'a').to_i64() + 10 }
+    if b >= 'A' && b <= 'F' { return (b - 'A').to_i64() + 10 }
+    -1
+}
+
+priv fn hex_digit(v: u8) -> u8 { if v < 10 { '0' + v } else { 'A' + (v - 10) } }
+
+/// application/x-www-form-urlencoded encoding.
+pub fn form_encode(s: str) -> str {
+    let out = std.text.with_capacity(s.len() * 2)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if is_alnum(b) || b == '-' || b == '_' || b == '.' || b == '*' {
+            out.push_byte(b & 127)
+        } else if b == ' ' {
+            out.push_byte('+')
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex_digit(b >> 4) & 127)
+            out.push_byte(hex_digit(b & 15) & 127)
+        }
+    }
+    out
+}
+
+pub fn form_decode(s: str) -> str {
+    let out = ""
+    std.enc.push_percent_decode_form_lossy(mut out, s)
+    out
+}
+
+/// Truncates to at most n bytes on a character boundary.
+pub fn clip(s: str, n: u64) -> str {
+    if s.len() <= n { return own(s) }
+    let e = s.floor_char_boundary(n)
+    let out = sub(s, 0, e)
+    out.push("...")
+    out
+}
+
+pub fn parse_int(s: str) -> Option<i64> {
+    let v: Option<i64> = try std.num.parse_i64(s.trim())
+    v
+}
+
+pub fn parse_float(s: str) -> Option<f64> {
+    match try std.num.parse_f64(s.trim()) {
+        .Ok(v) => if v.is_finite() { .Some(v) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+/// Decodes one UTF-8 scalar at i; returns (code point, byte length).
+pub fn scalar_at(s: str, i: u64) -> (u32, u64) {
+    let b = s.byte(i).to_u32()
+    if b < 0x80 { return (b, 1) }
+    let n = s.len()
+    if b >= 0xF0 && i + 3 < n {
+        return (((b & 7) << 18) | ((s.byte(i + 1).to_u32() & 63) << 12) | ((s.byte(i + 2).to_u32() & 63) << 6) | (s.byte(i + 3).to_u32() & 63), 4)
+    }
+    if b >= 0xE0 && i + 2 < n {
+        return (((b & 15) << 12) | ((s.byte(i + 1).to_u32() & 63) << 6) | (s.byte(i + 2).to_u32() & 63), 3)
+    }
+    if b >= 0xC0 && i + 1 < n {
+        return (((b & 31) << 6) | (s.byte(i + 1).to_u32() & 63), 2)
+    }
+    (0xFFFD, 1)
+}
+
+pub fn json_str(s: str) -> str { std.json.encode(s) }

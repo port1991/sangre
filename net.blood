@@ -1,0 +1,132 @@
+namespace sangre.net
+
+@derive(Copy)
+pub struct Limits {
+    pub timeout_ms: u64 = 15000
+    pub max_bytes: u64 = 4194304
+    pub max_redirects: u64 = 8
+    pub allow_private: bool = false
+}
+
+pub struct Fetched {
+    pub url: str
+    pub status: u16
+    pub ctype: str
+    pub body: str
+}
+
+pub enum Error {
+    Refused { why: str }
+    Failed { why: str }
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Refused { why } => why.clone(),
+        .Failed { why } => why.clone(),
+    }
+}
+
+pub const AGENT: str = "Sangre/0.1"
+
+pub fn check_url(url: str, lim: Limits) fails { Error } {
+    let sc = sangre.url.scheme_of(url)
+    if sc != "http" && sc != "https" {
+        fail .Refused { why: "only http and https URLs are allowed: ${sangre.text.clip(url, 120)}" }
+    }
+    let .Some(u) = sangre.url.parse(url) else { fail .Refused { why: "invalid URL: ${sangre.text.clip(url, 120)}" } }
+    if u.host.contains("@") { fail .Refused { why: "URLs with credentials are not allowed" } }
+    if !lim.allow_private && is_local_host(u.host) { fail .Refused { why: "local and private hosts are blocked: ${u.host}" } }
+}
+
+pub fn is_local_host(hostport: str) -> bool {
+    let h = sangre.text.lower(hostport)
+    if h.starts_with("[") { return true }
+    if sangre.text.find(h, ":") is .Some(i) { h = sangre.text.sub(h, 0, i) }
+    if h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") || h.ends_with(".internal") { return true }
+    let parts = sangre.text.split(h, ".")
+    if parts.len() == 4 {
+        let nums: Vec<i64> = []
+        for p in parts {
+            if sangre.text.parse_int(p) is .Some(v) { nums.push(v) }
+        }
+        if nums.len() == 4 {
+            let a = nums[0]
+            let b = nums[1]
+            return a == 0 || a == 10 || a == 127 || (a == 169 && b == 254) || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 100 && b >= 64 && b <= 127) || a >= 224
+        }
+    }
+    false
+}
+
+/// DNS policy: refuse private addresses, but accept the 198.18.0.0/15 range
+/// that sandboxed and proxied networks hand out for public hosts.
+pub fn address_ok(addr: str) -> bool {
+    if addr.starts_with("198.18.") || addr.starts_with("198.19.") { return true }
+    if addr.contains(":") {
+        let l = sangre.text.lower(addr)
+        return !(l == "::1" || l == "::" || l.starts_with("fc") || l.starts_with("fd") || l.starts_with("fe8") || l.starts_with("fe9") || l.starts_with("fea") || l.starts_with("feb") || l.starts_with("::ffff:"))
+    }
+    !is_local_host(addr)
+}
+
+priv fn decode_body(bytes: [u8], ctype: str) -> str {
+    let lc = sangre.text.lower(ctype)
+    if lc.contains("iso-8859-1") || lc.contains("windows-1252") || lc.contains("latin1") { return std.text.from_windows_1252(bytes) }
+    std.text.from_utf8_lossy(bytes)
+}
+
+pub fn fetch(url: str, method: str, form: str, lim: Limits) -> Fetched needs { http.Client, http.HostLookup, std.sys.Clock } fails { Error } {
+    let cur = sangre.url.without_frag(url)
+    let m = sangre.text.own(method)
+    let payload = sangre.text.own(form)
+    let hops: u64 = 0
+    let t0 = std.sys.Clock.now()
+    loop {
+        check_url(cur, lim)?
+        let u = sangre.url.parse(cur) ?? sangre.url.Url { scheme: "", host: "", path: "/" }
+        if !lim.allow_private {
+            let host = sangre.text.sub(u.host, 0, sangre.text.find(u.host, ":") ?? u.host.len())
+            let addrs = http.HostLookup.resolve(host) catch { _ => fail .Failed { why: "could not resolve $host" } }
+            for a in addrs {
+                if !address_ok(a) { fail .Refused { why: "$host resolves to a private address" } }
+            }
+        }
+        let spent = (std.sys.Clock.now() - t0) / 1000000
+        if spent >= lim.timeout_ms { fail .Failed { why: "timed out after ${lim.timeout_ms} ms" } }
+        let left = lim.timeout_ms - spent
+        let req = if m == "POST" { http.ClientRequest.post(cur).with_text_body(payload) } else { http.ClientRequest.get(cur) }
+        req = req.with_timeout(http.ClientTimeout { connect_ms: left, headers_ms: left, total_ms: left, idle_ms: left }).with_max_response_bytes(lim.max_bytes)
+        req.headers.set("user-agent", AGENT) ?? ()
+        req.headers.set("accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5") ?? ()
+        req.headers.set("accept-language", "en-US,en;q=0.8") ?? ()
+        req.headers.set("accept-encoding", "gzip") ?? ()
+        if m == "POST" { req.headers.set("content-type", "application/x-www-form-urlencoded") ?? () }
+        let resp = match try http.Client.execute(req) {
+            .Ok(r) => move r,
+            .Err(e) => fail .Failed { why: e.describe() },
+        }
+        let st = resp.status
+        if st == 301 || st == 302 || st == 303 || st == 307 || st == 308 {
+            if resp.header("location") is .Some(loc) {
+                hops += 1
+                if hops > lim.max_redirects { fail .Refused { why: "too many redirects (limit ${lim.max_redirects})" } }
+                cur = sangre.url.without_frag(sangre.url.resolve(cur, loc))
+                if st == 303 || ((st == 301 || st == 302) && m == "POST") {
+                    m = "GET"
+                    payload = ""
+                }
+                continue
+            }
+        }
+        let ctype = resp.header("content-type") ?? ""
+        let enc = sangre.text.lower(resp.header("content-encoding") ?? "")
+        let body = if enc == "gzip" || enc == "x-gzip" {
+            let raw = std.compress.gzip.decompress(resp.body, lim.max_bytes) catch { _ => fail .Failed { why: "could not decode gzip body (limit ${lim.max_bytes} bytes)" } }
+            decode_body(raw, ctype)
+        } else {
+            decode_body(resp.body, ctype)
+        }
+        return Fetched { url: move cur, status: st, ctype: move ctype, body: move body }
+    }
+}

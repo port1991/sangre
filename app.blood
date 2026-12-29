@@ -1,0 +1,566 @@
+namespace sangre.app
+
+pub struct Tab {
+    pub session: sangre.session.Session
+    pub page: sangre.layout.Page
+    pub scroll: i64 = 0
+    pub reader: bool = false
+    pub view: Option<sangre.doc.Document> = .None
+}
+
+@derive(Copy, Eq)
+pub enum Focus { Page, Address, Field { node: u64 } }
+
+pub struct App {
+    pub tabs: Vec<Tab> = []
+    pub cur: u64 = 0
+    pub address: str = ""
+    pub focus: Focus = .Page
+    pub select_all: bool = false
+    pub store: sangre.pages.Store
+    pub fonts: sangre.font.Fonts
+    pub logo: Vec<u8>
+    pub limits: sangre.net.Limits
+    pub w: i64
+    pub h: i64
+    pub status: str = ""
+    pub quit: bool = false
+}
+
+pub const TAB_H: i64 = 34
+pub const BAR_H: i64 = 44
+pub const TOP: i64 = 78
+pub const FOOT: i64 = 22
+
+priv const BG: u32 = 0x141012
+priv const PANEL: u32 = 0x221b1e
+priv const ACCENT: u32 = 0xd42a3a
+priv const INK: u32 = 0xf0e8ea
+priv const DIM: u32 = 0x8f8285
+
+pub fn App.new(w: i64, h: i64, move store: sangre.pages.Store, limits: sangre.net.Limits) -> App {
+    let a = App { store: move store, fonts: sangre.font.load(), logo: sangre.font.unpack(sangre.data.LOGO), limits, w, h }
+    a.add_tab()
+    a
+}
+
+pub fn App.add_tab(mut a: App) {
+    let s = sangre.session.Session.new("tab", a.limits)
+    s.push(sangre.doc.from_html("sangre:start", 200, sangre.pages.start(a.store)))
+    a.tabs.push(Tab { session: move s, page: sangre.layout.Page {} })
+    a.cur = a.tabs.len() - 1
+    a.relayout()
+    a.sync_address()
+}
+
+pub fn App.close_tab(mut a: App, i: u64) {
+    if a.tabs.len() == 1 {
+        a.quit = true
+        return
+    }
+    let _ = a.tabs.remove(i) ?? return
+    if a.cur >= a.tabs.len() { a.cur = a.tabs.len() - 1 } else if i < a.cur { a.cur -= 1 }
+    a.sync_address()
+}
+
+pub fn App.switch(mut a: App, i: u64) {
+    if i >= a.tabs.len() { return }
+    a.cur = i
+    if a.tabs[i].page.width != a.w { a.relayout() }
+    a.sync_address()
+}
+
+pub fn App.url(a: App) -> str {
+    let s = a.tabs[a.cur].session
+    s.history[s.at].url.clone()
+}
+
+priv fn App.sync_address(mut a: App) {
+    let u = a.url()
+    a.status = if u.starts_with("sangre:") { "" } else { "${a.tabs[a.cur].session.history[a.tabs[a.cur].session.at].status}  $u" }
+    a.address = if u == "sangre:start" { "" } else { u }
+    a.focus = .Page
+    a.select_all = false
+}
+
+pub fn App.relayout(mut a: App) {
+    let t = a.cur
+    let at = a.tabs[t].session.at
+    if a.tabs[t].reader {
+        let html = a.tabs[t].session.history[at].reader_html()
+        let u = a.tabs[t].session.history[at].url.clone()
+        let d = sangre.doc.from_html(u, 200, move html)
+        a.tabs[t].page = d.render(a.fonts, a.w)
+        a.tabs[t].view = .Some(move d)
+    } else {
+        a.tabs[t].view = .None
+        a.tabs[t].page = a.tabs[t].session.history[at].render(a.fonts, a.w)
+    }
+    a.clamp_scroll()
+}
+
+pub fn App.view_h(a: App) -> i64 { std.num.max(a.h - TOP - FOOT, 1) }
+
+priv fn App.clamp_scroll(mut a: App) {
+    let maxs = std.num.max(a.tabs[a.cur].page.height - a.view_h(), 0)
+    a.tabs[a.cur].scroll = std.num.clamp(a.tabs[a.cur].scroll, 0, maxs)
+}
+
+pub fn App.scroll_by(mut a: App, dy: i64) {
+    a.tabs[a.cur].scroll += dy
+    a.clamp_scroll()
+}
+
+priv fn App.show(mut a: App, move d: sangre.doc.Document, frag: str) {
+    a.store.visit(d.url, d.title)
+    a.tabs[a.cur].session.push(move d)
+    a.tabs[a.cur].scroll = 0
+    a.tabs[a.cur].reader = false
+    a.relayout()
+    a.sync_address()
+    if !frag.is_empty() { a.jump(frag) }
+}
+
+priv fn App.jump(mut a: App, frag: str) {
+    let at = a.tabs[a.cur].session.at
+    let d = a.tabs[a.cur].session.history[at].dom
+    for i in 1..d.nodes.len() {
+        if d.nodes[i].kind == .Element && d.attr_or(i, "id") == frag {
+            if a.tabs[a.cur].page.y_of(d, i) is .Some(y) {
+                a.tabs[a.cur].scroll = y
+                a.clamp_scroll()
+            }
+            return
+        }
+    }
+}
+
+pub fn App.go(mut a: App, url: str, method: str, body: str) needs { http.Client, http.HostLookup, std.sys.Clock } {
+    if url.starts_with("sangre:") {
+        a.show(sangre.doc.from_html(url, 200, sangre.pages.internal(url, a.store)), "")
+        return
+    }
+    let frag = match sangre.url.parse(url) { .Some(u) => u.frag.clone(), .None => "" }
+    if !frag.is_empty() && method == "GET" && sangre.url.without_frag(url) == a.url() {
+        a.jump(frag)
+        return
+    }
+    let r = try sangre.session.load(url, method, body, a.limits, true)
+    match move r {
+        .Ok(d) => a.show(move d, frag),
+        .Err(e) => a.show(sangre.doc.from_html(url, 0, sangre.pages.error(url, e.message())), ""),
+    }
+}
+
+pub fn App.back(mut a: App) {
+    if a.tabs[a.cur].session.back() { a.moved() }
+}
+
+pub fn App.forward(mut a: App) {
+    if a.tabs[a.cur].session.forward() { a.moved() }
+}
+
+priv fn App.moved(mut a: App) {
+    a.tabs[a.cur].scroll = 0
+    a.tabs[a.cur].reader = false
+    a.relayout()
+    a.sync_address()
+}
+
+pub fn App.toggle_reader(mut a: App) {
+    a.tabs[a.cur].reader = !a.tabs[a.cur].reader
+    a.tabs[a.cur].scroll = 0
+    a.focus = .Page
+    a.relayout()
+}
+
+pub fn App.bookmark(mut a: App) {
+    let at = a.tabs[a.cur].session.at
+    let u = a.url()
+    if !sangre.url.is_web(u) { return }
+    let title = a.tabs[a.cur].session.history[at].title.clone()
+    let on = a.store.toggle(u, title)
+    a.status = if on { "Bookmarked" } else { "Bookmark removed" }
+}
+
+pub fn App.resize(mut a: App, w: i64, h: i64) {
+    let nw = std.num.max(w, 320)
+    let changed = nw != a.w
+    a.w = nw
+    a.h = std.num.max(h, 200)
+    if changed { a.relayout() } else { a.clamp_scroll() }
+}
+
+priv fn App.tab_w(a: App) -> i64 {
+    std.num.clamp((a.w - 50) / a.tabs.len().to_i64(), 60, 220)
+}
+
+@derive(Copy)
+priv struct Btn { x: i64, w: i64 }
+
+priv fn buttons(w: i64) -> Vec<Btn> {
+    [Btn { x: 8, w: 32 }, Btn { x: 42, w: 32 }, Btn { x: 76, w: 32 }, Btn { x: 110, w: 32 }, Btn { x: w - 150, w: 32 }, Btn { x: w - 116, w: 32 }, Btn { x: w - 82, w: 32 }, Btn { x: w - 48, w: 40 }]
+}
+
+pub fn App.click(mut a: App, x: i64, y: i64) needs { http.Client, http.HostLookup, std.sys.Clock } {
+    if y < TAB_H {
+        let tw = a.tab_w()
+        let i = (x / tw).to_u64()
+        if i < a.tabs.len() {
+            if x - i.to_i64() * tw > tw - 24 { a.close_tab(i) } else { a.switch(i) }
+        } else if x < a.tabs.len().to_i64() * tw + 36 {
+            a.add_tab()
+        }
+        return
+    }
+    if y < TOP {
+        let bs = buttons(a.w)
+        for k in 0..bs.len() {
+            if x >= bs[k].x && x < bs[k].x + bs[k].w {
+                match k {
+                    0 => a.back(),
+                    1 => a.forward(),
+                    2 => { let u = a.url(); a.reload(u) },
+                    3 => a.go("sangre:start", "GET", ""),
+                    4 => a.bookmark(),
+                    5 => a.toggle_reader(),
+                    6 => a.go("sangre:history", "GET", ""),
+                    _ => a.go("sangre:about", "GET", ""),
+                }
+                return
+            }
+        }
+        if x >= 150 && x < a.w - 158 {
+            a.focus = .Address
+            a.select_all = true
+        }
+        return
+    }
+    a.focus = .Page
+    let py = y - TOP + a.tabs[a.cur].scroll
+    let node = a.tabs[a.cur].page.hit(x, py)
+    if node == 0 { return }
+    a.activate(node)
+}
+
+pub fn App.reload(mut a: App, u: str) needs { http.Client, http.HostLookup, std.sys.Clock } {
+    let at = a.tabs[a.cur].session.at
+    let d = if u.starts_with("sangre:") {
+        sangre.doc.from_html(u, 200, sangre.pages.internal(u, a.store))
+    } else {
+        match try sangre.session.load(u, "GET", "", a.limits, true) {
+            .Ok(d) => move d,
+            .Err(e) => sangre.doc.from_html(u, 0, sangre.pages.error(u, e.message())),
+        }
+    }
+    a.tabs[a.cur].session.history[at] = move d
+    a.relayout()
+    a.sync_address()
+}
+
+priv fn App.activate(mut a: App, node: u64) needs { http.Client, http.HostLookup, std.sys.Clock } {
+    let at = a.tabs[a.cur].session.at
+    if a.tabs[a.cur].view is .Some(v) {
+        let n = node
+        while n != 0 {
+            if v.dom.nodes[n].tag == "a" && v.dom.has_attr(n, "href") {
+                let h = v.href_of(n)
+                a.go(h, "GET", "")
+                return
+            }
+            n = v.dom.nodes[n].parent
+        }
+        return
+    }
+    let n = node
+    while n != 0 {
+        let d = a.tabs[a.cur].session.history[at]
+        let tag = d.dom.nodes[n].tag.clone()
+        if tag == "a" && d.dom.has_attr(n, "href") {
+            let h = d.href_of(n)
+            if sangre.url.is_web(h) || h.starts_with("sangre:") { a.go(h, "GET", "") } else { a.status = "Unsupported link: $h" }
+            return
+        }
+        if tag == "summary" {
+            let p = d.dom.nodes[n].parent
+            if a.tabs[a.cur].session.history[at].dom.has_attr(p, "open") {
+                a.tabs[a.cur].session.history[at].dom.nodes[p].attrs.retain { x => x.name != "open" }
+            } else {
+                a.tabs[a.cur].session.history[at].dom.set_attr(p, "open", "")
+            }
+            a.relayout()
+            return
+        }
+        if tag == "input" || tag == "textarea" || tag == "button" || tag == "select" {
+            let kind = sangre.doc.field_kind(d.dom, n)
+            match kind {
+                "submit" | "image" => a.submit_from(n),
+                "checkbox" | "radio" => {
+                    let on = d.dom.has_attr(n, "checked")
+                    a.tabs[a.cur].session.history[at].set_field(n, if on { "off" } else { "on" })
+                    a.relayout()
+                },
+                "select" | "button" | "reset" | "file" => {},
+                _ => { a.focus = .Field { node: n } },
+            }
+            return
+        }
+        n = d.dom.nodes[n].parent
+    }
+}
+
+priv fn App.submit_from(mut a: App, node: u64) needs { http.Client, http.HostLookup, std.sys.Clock } {
+    let at = a.tabs[a.cur].session.at
+    let d = a.tabs[a.cur].session.history[at]
+    let .Some(f) = d.dom.ancestor(node, "form") else { return }
+    let fs = d.forms()
+    for i in 0..fs.len() {
+        if fs[i].node == f {
+            if d.submission(i) is .Some(s) {
+                let sub = s.clone()
+                a.go(sub.url, sub.method, sub.body)
+            }
+            return
+        }
+    }
+}
+
+priv fn backspace(s: str) -> str {
+    if s.is_empty() { return "" }
+    let i = s.len() - 1
+    while i > 0 && !s.is_char_boundary(i) { i -= 1 }
+    sangre.text.sub(s, 0, i)
+}
+
+priv fn printable(sym: u32) -> bool { (sym >= 32 && sym < 127) || (sym >= 160 && sym <= 255) }
+
+@derive(Copy)
+pub struct Mods { pub ctrl: bool = false, pub alt: bool = false, pub shift: bool = false }
+
+pub fn App.key(mut a: App, sym: u32, m: Mods) needs { http.Client, http.HostLookup, std.sys.Clock } {
+    let ctrl = m.ctrl
+    let alt = m.alt
+    let shift = m.shift
+    if ctrl {
+        match sym {
+            'l' => {
+                a.focus = .Address
+                a.select_all = true
+            },
+            't' => a.add_tab(),
+            'w' => a.close_tab(a.cur),
+            'd' => a.bookmark(),
+            'e' => a.toggle_reader(),
+            'r' => { let u = a.url(); a.reload(u) },
+            'h' => a.go("sangre:history", "GET", ""),
+            'b' => a.go("sangre:bookmarks", "GET", ""),
+            'q' => { a.quit = true },
+            0xff09 | 0xfe20 => {
+                let n = a.tabs.len()
+                a.switch(if shift { (a.cur + n - 1) % n } else { (a.cur + 1) % n })
+            },
+            _ => {},
+        }
+        return
+    }
+    if alt {
+        if sym == 0xff51 { a.back() }
+        if sym == 0xff53 { a.forward() }
+        return
+    }
+    if sym == 0xffc2 {
+        let u = a.url()
+        a.reload(u)
+        return
+    }
+    if sym == 0xff1b {
+        a.sync_address()
+        return
+    }
+    match a.focus {
+        .Address => {
+            if sym == 0xff0d || sym == 0xff8d {
+                let target = sangre.url.from_input(a.address)
+                a.focus = .Page
+                a.go(target, "GET", "")
+            } else if sym == 0xff08 {
+                a.address = if a.select_all { "" } else { backspace(a.address) }
+                a.select_all = false
+            } else if printable(sym) {
+                if a.select_all { a.address = "" }
+                a.select_all = false
+                a.address.push_scalar(sym)
+            }
+        },
+        .Field { node } => {
+            let at = a.tabs[a.cur].session.at
+            if sym == 0xff0d || sym == 0xff8d {
+                a.focus = .Page
+                a.submit_from(node)
+                return
+            }
+            let v = sangre.doc.field_value(a.tabs[a.cur].session.history[at].dom, node)
+            if sym == 0xff08 {
+                v = backspace(v)
+            } else if printable(sym) {
+                v.push_scalar(sym)
+            } else {
+                return
+            }
+            a.tabs[a.cur].session.history[at].set_field(node, v)
+            a.relayout()
+        },
+        .Page => {
+            let page = a.view_h() - 40
+            match sym {
+                0xff54 => a.scroll_by(48),
+                0xff52 => a.scroll_by(-48),
+                0xff56 | ' ' => a.scroll_by(page),
+                0xff55 => a.scroll_by(-page),
+                0xff50 => a.scroll_by(-a.tabs[a.cur].scroll),
+                0xff57 => a.scroll_by(a.tabs[a.cur].page.height),
+                0xff08 => a.back(),
+                _ => {},
+            }
+        },
+    }
+}
+
+pub fn App.draw(a: App, mut c: sangre.paint.Canvas) {
+    let f = a.fonts
+    let ui = f.slot(0, 14)
+    let small = f.slot(0, 12)
+    c.unclip()
+    c.fill(0, 0, a.w, TOP, BG)
+    let tw = a.tab_w()
+    for i in 0..a.tabs.len() {
+        let x = i.to_i64() * tw
+        let s = a.tabs[i].session
+        let d = s.history[s.at]
+        let label = if d.title.is_empty() { d.url.clone() } else { d.title.clone() }
+        if i == a.cur {
+            c.fill(x, 4, tw - 2, TAB_H - 4, PANEL)
+            c.fill(x, 4, tw - 2, 2, ACCENT)
+        }
+        c.line(f, ui, x + 10, 4, TAB_H - 4, sangre.layout.fit(f, ui, label, tw - 40), if i == a.cur { INK } else { DIM })
+        c.line(f, small, x + tw - 20, 4, TAB_H - 4, "✕", DIM)
+    }
+    c.line(f, f.slot(0, 18), a.tabs.len().to_i64() * tw + 10, 0, TAB_H, "+", INK)
+    c.fill(0, TAB_H, a.w, BAR_H, PANEL)
+    let s = a.tabs[a.cur].session
+    let u = a.url()
+    let bs = buttons(a.w)
+    let icons = ["←", "→", "↻", "⌂", if a.store.is_bookmarked(u) { "★" } else { "☆" }, "¶", "☰", "i"]
+    let islot = f.slot(0, 18)
+    for k in 0..bs.len() {
+        let on = match k {
+            0 => s.at > 0,
+            1 => s.at + 1 < s.history.len(),
+            _ => true,
+        }
+        let col = if (k == 4 && a.store.is_bookmarked(u)) || (k == 5 && a.tabs[a.cur].reader) { ACCENT } else if on { INK } else { DIM }
+        let iw = f.width(islot, icons[k])
+        c.line(f, islot, bs[k].x + (bs[k].w - iw) / 2, TAB_H, BAR_H, icons[k], col)
+    }
+    let ax: i64 = 150
+    let aw = a.w - 158 - ax
+    c.fill(ax, TAB_H + 7, aw, BAR_H - 14, BG)
+    c.frame(ax, TAB_H + 7, aw, BAR_H - 14, if a.focus == .Address { ACCENT } else { 0x3a2f33 })
+    c.clip(ax + 4, TAB_H + 7, aw - 8, BAR_H - 14)
+    let shown = if a.address.is_empty() && a.focus != .Address { "Search DuckDuckGo or type a URL" } else { a.address.clone() }
+    let tw2 = f.width(ui, shown)
+    let tx = if a.focus == .Address && tw2 > aw - 24 { ax + aw - 14 - tw2 } else { ax + 10 }
+    if a.focus == .Address && a.select_all && !a.address.is_empty() { c.fill(tx - 1, TAB_H + 12, tw2 + 2, BAR_H - 24, 0x6a1c26) }
+    c.line(f, ui, tx, TAB_H + 7, BAR_H - 14, shown, if a.address.is_empty() { DIM } else { INK })
+    if a.focus == .Address && !a.select_all { c.fill(tx + tw2 + 1, TAB_H + 13, 1, BAR_H - 26, INK) }
+    c.unclip()
+
+    let p = a.tabs[a.cur].page
+    let vh = a.view_h()
+    c.clip(0, TOP, a.w, vh)
+    c.fill(0, TOP, a.w, vh, p.bg)
+    sangre.paint.page(mut c, f, p, a.logo, 0, TOP, a.tabs[a.cur].scroll)
+    if a.focus is .Field { node } {
+        for it in p.items {
+            if it.node == node && it.op == .Rect {
+                c.frame(it.x - 1, TOP + it.y - a.tabs[a.cur].scroll - 1, it.w + 2, it.h + 2, ACCENT)
+                break
+            }
+        }
+    }
+    if p.height > vh {
+        let bh = std.num.max(vh * vh / p.height, 24)
+        let by = TOP + (vh - bh) * a.tabs[a.cur].scroll / std.num.max(p.height - vh, 1)
+        c.fill(a.w - 7, by, 5, bh, 0x888888)
+    }
+    c.unclip()
+    c.fill(0, a.h - FOOT, a.w, FOOT, BG)
+    c.line(f, small, 8, a.h - FOOT, FOOT, sangre.layout.fit(f, small, a.status, a.w - 200), DIM)
+    let brand = "powered by zatoshi.dev"
+    c.line(f, small, a.w - f.width(small, brand) - 8, a.h - FOOT, FOOT, brand, DIM)
+}
+
+pub fn run(start: str, limits: sangre.net.Limits) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let icon = sangre.font.unpack(sangre.data.ICON)
+    let .Some(win) = sangre.x11.open("Sangre", 1200, 820, icon) else {
+        std.sys.Stdio.eprintln("sangre: could not open an X11 window (is DISPLAY set?)")
+        return 2
+    }
+    let a = App.new(1200, 820, sangre.pages.load_store(), limits)
+    if !start.is_empty() { a.go(sangre.url.from_input(start), "GET", "") }
+    let c = sangre.paint.Canvas.new(a.w, a.h)
+    a.draw(mut c)
+    win.present(c)
+    let saved = std.json.encode(a.store)
+    while !a.quit {
+        let evs = win.next()
+        let dirty = false
+        for e in evs {
+            match e {
+                .Nothing => {},
+                .Expose => { dirty = true },
+                .Resize { w, h } => {
+                    if w != a.w || h != a.h {
+                        a.resize(w, h)
+                        c = sangre.paint.Canvas.new(a.w, a.h)
+                        dirty = true
+                    }
+                },
+                .Click { x, y, button } => {
+                    if button == 1 {
+                        a.click(x, y)
+                        dirty = true
+                    } else if button == 8 {
+                        a.back()
+                        dirty = true
+                    } else if button == 9 {
+                        a.forward()
+                        dirty = true
+                    }
+                },
+                .Wheel { dy } => {
+                    a.scroll_by(dy)
+                    dirty = true
+                },
+                .Key { sym, ctrl, alt, shift } => {
+                    a.key(sym, Mods { ctrl, alt, shift })
+                    dirty = true
+                },
+                .Close => { a.quit = true },
+            }
+            if a.quit { break }
+        }
+        if dirty && !a.quit {
+            a.draw(mut c)
+            win.present(c)
+            let now = std.json.encode(a.store)
+            if now != saved {
+                sangre.pages.save_store(a.store)
+                saved = move now
+            }
+        }
+    }
+    sangre.pages.save_store(a.store)
+    sangre.x11.Window.close(move win)
+    0
+}

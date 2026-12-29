@@ -1,0 +1,7 @@
+.blood/
+*.o
+/sangre
+/bin/
+__pycache__/
+.venv/
+bench/data/

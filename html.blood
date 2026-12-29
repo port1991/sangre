@@ -1,0 +1,597 @@
+namespace sangre.html
+
+pub struct Attr {
+    pub name: str
+    pub value: str
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Root, Element, Text }
+
+pub struct Node {
+    pub kind: Kind
+    pub tag: str = ""
+    pub text: str = ""
+    pub attrs: Vec<Attr> = []
+    pub parent: u64 = 0
+    pub children: Vec<u64> = []
+}
+
+pub struct Doc {
+    pub nodes: Vec<Node>
+}
+
+pub enum Token {
+    Start { tag: str, attrs: Vec<Attr>, closed: bool }
+    End { tag: str }
+    Chars { text: str }
+    Comment
+    Doctype
+}
+
+priv fn entity(name: str) -> u32 {
+    match name {
+        "amp" => 38,
+        "lt" => 60,
+        "gt" => 62,
+        "quot" => 34,
+        "apos" => 39,
+        "nbsp" => 160,
+        "copy" => 169,
+        "reg" => 174,
+        "trade" => 8482,
+        "mdash" => 8212,
+        "ndash" => 8211,
+        "hellip" => 8230,
+        "lsquo" => 8216,
+        "rsquo" => 8217,
+        "ldquo" => 8220,
+        "rdquo" => 8221,
+        "laquo" => 171,
+        "raquo" => 187,
+        "bull" => 8226,
+        "middot" => 183,
+        "times" => 215,
+        "divide" => 247,
+        "deg" => 176,
+        "plusmn" => 177,
+        "euro" => 8364,
+        "pound" => 163,
+        "yen" => 165,
+        "cent" => 162,
+        "sect" => 167,
+        "para" => 182,
+        "larr" => 8592,
+        "rarr" => 8594,
+        "uarr" => 8593,
+        "darr" => 8595,
+        "harr" => 8596,
+        "thinsp" => 8201,
+        "ensp" => 8194,
+        "emsp" => 8195,
+        "zwj" => 8205,
+        "zwnj" => 8204,
+        "shy" => 173,
+        "minus" => 8722,
+        "prime" => 8242,
+        "Prime" => 8243,
+        "dagger" => 8224,
+        "Dagger" => 8225,
+        "iexcl" => 161,
+        "iquest" => 191,
+        "frac12" => 189,
+        "frac14" => 188,
+        "frac34" => 190,
+        "sup2" => 178,
+        "sup3" => 179,
+        "micro" => 181,
+        "le" => 8804,
+        "ge" => 8805,
+        "ne" => 8800,
+        "infin" => 8734,
+        "check" => 10003,
+        "lsaquo" => 8249,
+        "rsaquo" => 8250,
+        "sbquo" => 8218,
+        "bdquo" => 8222,
+        "permil" => 8240,
+        "alpha" => 945,
+        "beta" => 946,
+        "gamma" => 947,
+        "delta" => 948,
+        "pi" => 960,
+        "mu" => 956,
+        "lambda" => 955,
+        "sigma" => 963,
+        "omega" => 969,
+        "Omega" => 937,
+        "Delta" => 916,
+        "hearts" => 9829,
+        "star" => 9734,
+        "newline" => 10,
+        "Tab" => 9,
+        "colon" => 58,
+        "comma" => 44,
+        "period" => 46,
+        "sol" => 47,
+        "lpar" => 40,
+        "rpar" => 41,
+        "equals" => 61,
+        "num" => 35,
+        "dollar" => 36,
+        "percnt" => 37,
+        "excl" => 33,
+        "quest" => 63,
+        "commat" => 64,
+        "lowbar" => 95,
+        "verbar" => 124,
+        "tilde" => 732,
+        "circ" => 710,
+        "Agrave" => 192,
+        "Aacute" => 193,
+        "Acirc" => 194,
+        "Atilde" => 195,
+        "Auml" => 196,
+        "Aring" => 197,
+        "AElig" => 198,
+        "Ccedil" => 199,
+        "Egrave" => 200,
+        "Eacute" => 201,
+        "Ecirc" => 202,
+        "Euml" => 203,
+        "Igrave" => 204,
+        "Iacute" => 205,
+        "Icirc" => 206,
+        "Iuml" => 207,
+        "ETH" => 208,
+        "Ntilde" => 209,
+        "Ograve" => 210,
+        "Oacute" => 211,
+        "Ocirc" => 212,
+        "Otilde" => 213,
+        "Ouml" => 214,
+        "Oslash" => 216,
+        "Ugrave" => 217,
+        "Uacute" => 218,
+        "Ucirc" => 219,
+        "Uuml" => 220,
+        "Yacute" => 221,
+        "THORN" => 222,
+        "szlig" => 223,
+        "agrave" => 224,
+        "aacute" => 225,
+        "acirc" => 226,
+        "atilde" => 227,
+        "auml" => 228,
+        "aring" => 229,
+        "aelig" => 230,
+        "ccedil" => 231,
+        "egrave" => 232,
+        "eacute" => 233,
+        "ecirc" => 234,
+        "euml" => 235,
+        "igrave" => 236,
+        "iacute" => 237,
+        "icirc" => 238,
+        "iuml" => 239,
+        "eth" => 240,
+        "ntilde" => 241,
+        "ograve" => 242,
+        "oacute" => 243,
+        "ocirc" => 244,
+        "otilde" => 245,
+        "ouml" => 246,
+        "oslash" => 248,
+        "ugrave" => 249,
+        "uacute" => 250,
+        "ucirc" => 251,
+        "uuml" => 252,
+        "yacute" => 253,
+        "thorn" => 254,
+        "yuml" => 255,
+        _ => 0,
+    }
+}
+
+pub fn decode_entities(s: str) -> str {
+    if !s.contains("&") { return sangre.text.own(s) }
+    let out = std.text.with_capacity(s.len())
+    let n = s.len()
+    let i: u64 = 0
+    let st: u64 = 0
+    while i < n {
+        if s.byte(i) != '&' {
+            i += 1
+            continue
+        }
+        let j = i + 1
+        let cp: u32 = 0
+        if j < n && s.byte(j) == '#' {
+            j += 1
+            let hex = j < n && (s.byte(j) == 'x' || s.byte(j) == 'X')
+            if hex { j += 1 }
+            let ds = j
+            let v: u64 = 0
+            while j < n {
+                let d = sangre.text.hex_val(s.byte(j))
+                if d < 0 || (!hex && d > 9) { break }
+                v = v * (if hex { 16 } else { 10 }) + d.to_u64()
+                if v > 0x10FFFF { v = 0x110000 }
+                j += 1
+            }
+            if j > ds {
+                cp = if v == 0 || v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF) { 0xFFFD } else { v.to_u32() }
+                if j < n && s.byte(j) == ';' { j += 1 }
+            }
+        } else {
+            while j < n && j - i <= 12 && sangre.text.is_alnum(s.byte(j)) { j += 1 }
+            if j < n && s.byte(j) == ';' && j > i + 1 {
+                cp = entity(s[i + 1..j])
+                j += 1
+            } else if j > i + 1 {
+                let nm = s[i + 1..j]
+                if nm == "amp" || nm == "lt" || nm == "gt" || nm == "nbsp" || nm == "quot" || nm == "copy" { cp = entity(nm) }
+            }
+        }
+        if cp != 0 {
+            out.push(s[st..i])
+            out.push_scalar(cp)
+            i = j
+            st = j
+        } else {
+            i += 1
+        }
+    }
+    out.push(s[st..n])
+    out
+}
+
+priv fn is_name(b: u8) -> bool {
+    b != 0 && !sangre.text.is_space(b) && b != '>' && b != '/' && b != '=' && b != '<' && b != '"' && b != '\''
+}
+
+priv fn raw_kind(tag: str) -> u8 {
+    match tag {
+        "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes" => 1,
+        "textarea" | "title" => 2,
+        _ => 0,
+    }
+}
+
+priv fn find_close(s: str, tag: str, from: u64) -> u64 {
+    let i = from
+    let n = s.len()
+    let tl = tag.len()
+    while i + 1 < n {
+        if s.byte(i) == '<' && s.byte(i + 1) == '/' && i + 2 + tl <= n {
+            let ok = for k in 0..tl {
+                if std.text.ascii_lower(s.byte(i + 2 + k)) != tag.byte(k) { break false }
+            } else { true }
+            if ok {
+                let after = sangre.text.byte_at(s, i + 2 + tl)
+                if after == '>' || after == '/' || after == 0 || sangre.text.is_space(after) { return i }
+            }
+        }
+        i += 1
+    }
+    n
+}
+
+pub fn tokenize(s: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        if s.byte(i) != '<' {
+            let st = i
+            while i < n && s.byte(i) != '<' { i += 1 }
+            out.push(Token.Chars { text: decode_entities(s[st..i]) })
+            continue
+        }
+        let c = sangre.text.byte_at(s, i + 1)
+        if c == '!' {
+            if std.text.matches_at(s, i, "<!--") {
+                let e = sangre.text.find_from(s, "-->", i + 4)
+                i = match e { .Some(x) => x + 3, .None => n }
+                out.push(Token.Comment)
+            } else {
+                let e = sangre.text.find_from(s, ">", i + 2)
+                i = match e { .Some(x) => x + 1, .None => n }
+                out.push(Token.Doctype)
+            }
+            continue
+        }
+        if c == '?' {
+            let e = sangre.text.find_from(s, ">", i + 2)
+            i = match e { .Some(x) => x + 1, .None => n }
+            out.push(Token.Comment)
+            continue
+        }
+        if c == '/' {
+            if !sangre.text.is_alpha(sangre.text.byte_at(s, i + 2)) {
+                let e = sangre.text.find_from(s, ">", i + 2)
+                i = match e { .Some(x) => x + 1, .None => n }
+                continue
+            }
+            let st = i + 2
+            let j = st
+            while j < n && is_name(s.byte(j)) { j += 1 }
+            out.push(Token.End { tag: sangre.text.lower(s[st..j]) })
+            let e = sangre.text.find_from(s, ">", j)
+            i = match e { .Some(x) => x + 1, .None => n }
+            continue
+        }
+        if !sangre.text.is_alpha(c) {
+            out.push(Token.Chars { text: "<" })
+            i += 1
+            continue
+        }
+        let st = i + 1
+        let j = st
+        while j < n && is_name(s.byte(j)) { j += 1 }
+        let tag = sangre.text.lower(s[st..j])
+        let attrs: Vec<Attr> = []
+        let closed = false
+        while j < n {
+            let b = s.byte(j)
+            if sangre.text.is_space(b) {
+                j += 1
+                continue
+            }
+            if b == '>' {
+                j += 1
+                break
+            }
+            if b == '/' {
+                if sangre.text.byte_at(s, j + 1) == '>' { closed = true }
+                j += 1
+                continue
+            }
+            if !is_name(b) {
+                j += 1
+                continue
+            }
+            let ns = j
+            while j < n && is_name(s.byte(j)) { j += 1 }
+            let name = sangre.text.lower(s[ns..j])
+            while j < n && sangre.text.is_space(s.byte(j)) { j += 1 }
+            let value = ""
+            if j < n && s.byte(j) == '=' {
+                j += 1
+                while j < n && sangre.text.is_space(s.byte(j)) { j += 1 }
+                let q = sangre.text.byte_at(s, j)
+                if q == '"' || q == '\'' {
+                    j += 1
+                    let vs = j
+                    while j < n && s.byte(j) != q { j += 1 }
+                    value = decode_entities(s[vs..j])
+                    if j < n { j += 1 }
+                } else {
+                    let vs = j
+                    while j < n && !sangre.text.is_space(s.byte(j)) && s.byte(j) != '>' { j += 1 }
+                    value = decode_entities(s[vs..j])
+                }
+            }
+            let dup = false
+            for a in attrs {
+                if a.name == name { dup = true }
+            }
+            if !dup { attrs.push(Attr { name: move name, value: move value }) }
+        }
+        i = j
+        let rk = raw_kind(tag)
+        if rk != 0 {
+            let e = find_close(s, tag, i)
+            out.push(Token.Start { tag: move tag, attrs: move attrs, closed: false })
+            if e > i {
+                let body = if rk == 2 { decode_entities(s[i..e]) } else { s[i..e].clone() }
+                out.push(Token.Chars { text: move body })
+            }
+            i = e
+        } else {
+            out.push(Token.Start { tag: move tag, attrs: move attrs, closed })
+        }
+    }
+    out
+}
+
+pub fn is_void(tag: str) -> bool {
+    match tag {
+        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta" | "param" | "source" | "track" | "wbr" | "keygen" => true,
+        _ => false,
+    }
+}
+
+priv fn in_head(tag: str) -> bool {
+    match tag {
+        "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "noscript" | "script" | "style" | "template" | "title" | "head" => true,
+        _ => false,
+    }
+}
+
+priv fn closes_p(tag: str) -> bool {
+    match tag {
+        "address" | "article" | "aside" | "blockquote" | "details" | "div" | "dl" | "fieldset" | "figcaption" | "figure" | "footer" | "form" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "hgroup" | "hr" | "main" | "menu" | "nav" | "ol" | "p" | "pre" | "section" | "table" | "ul" | "li" | "dd" | "dt" => true,
+        _ => false,
+    }
+}
+
+priv fn is_heading(tag: str) -> bool {
+    match tag {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => true,
+        _ => false,
+    }
+}
+
+/// Pops the stack down past the nearest open element named tag, unless a boundary comes first.
+priv fn pop_to(d: Doc, mut stack: Vec<u64>, tag: str, b1: str, b2: str) -> bool {
+    let k = stack.len()
+    while k > 1 {
+        k -= 1
+        let t = d.nodes[stack[k]].tag
+        if t == tag {
+            stack.truncate(k)
+            return true
+        }
+        if t == b1 || t == b2 { return false }
+    }
+    false
+}
+
+priv fn top_tag(d: Doc, stack: Vec<u64>) -> str { d.nodes[stack[stack.len() - 1]].tag.clone() }
+
+priv fn add(mut d: Doc, parent: u64, move node: Node) -> u64 {
+    let id = d.nodes.len()
+    let nd = move node
+    nd.parent = parent
+    d.nodes.push(move nd)
+    d.nodes[parent].children.push(id)
+    id
+}
+
+pub fn parse(s: str) -> Doc {
+    let d = Doc { nodes: [Node { kind: .Root, tag: "#document" }] }
+    let stack: Vec<u64> = [0]
+    let foreign: u64 = 0
+    for tok in move tokenize(s) {
+        match move tok {
+            .Start { tag, attrs, closed } => {
+                if foreign == 0 {
+                    if top_tag(d, stack) == "head" && !in_head(tag) { stack.truncate(stack.len() - 1) }
+                    if closes_p(tag) { let _ = pop_to(d, mut stack, "p", "button", "table") }
+                    match tag {
+                        "li" => { let _ = pop_to(d, mut stack, "li", "ul", "ol") },
+                        "dt" | "dd" => {
+                            let _ = pop_to(d, mut stack, "dd", "dl", "table")
+                            let _ = pop_to(d, mut stack, "dt", "dl", "table")
+                        },
+                        "tr" => { let _ = pop_to(d, mut stack, "tr", "table", "tbody") },
+                        "td" | "th" => {
+                            let _ = pop_to(d, mut stack, "td", "tr", "table")
+                            let _ = pop_to(d, mut stack, "th", "tr", "table")
+                        },
+                        "tbody" | "thead" | "tfoot" => {
+                            let _ = pop_to(d, mut stack, "tbody", "table", "html")
+                            let _ = pop_to(d, mut stack, "thead", "table", "html")
+                        },
+                        "option" => { let _ = pop_to(d, mut stack, "option", "select", "datalist") },
+                        "a" => { let _ = pop_to(d, mut stack, "a", "table", "body") },
+                        "button" => { let _ = pop_to(d, mut stack, "button", "form", "body") },
+                        _ => {},
+                    }
+                    if is_heading(tag) && is_heading(top_tag(d, stack)) { stack.truncate(stack.len() - 1) }
+                }
+                let parent = stack[stack.len() - 1]
+                let leaf = is_void(tag) || (closed && (foreign > 0 || tag == "svg" || tag == "math"))
+                let enters = tag == "svg" || tag == "math"
+                let id = add(mut d, parent, Node { kind: .Element, tag: move tag, attrs: move attrs })
+                if !leaf && stack.len() < 400 {
+                    stack.push(id)
+                    if enters { foreign += 1 }
+                }
+            },
+            .End { tag } => {
+                let k = stack.len()
+                while k > 1 {
+                    k -= 1
+                    if d.nodes[stack[k]].tag == tag {
+                        for m in k..stack.len() {
+                            let t = d.nodes[stack[m]].tag
+                            if (t == "svg" || t == "math") && foreign > 0 { foreign -= 1 }
+                        }
+                        stack.truncate(k)
+                        break
+                    }
+                    let t = d.nodes[stack[k]].tag
+                    if (t == "table" || t == "body" || t == "html") && tag != "body" && tag != "html" { break }
+                }
+            },
+            .Chars { text } => {
+                if top_tag(d, stack) == "head" && !text.trim().is_empty() { stack.truncate(stack.len() - 1) }
+                let parent = stack[stack.len() - 1]
+                let kids = d.nodes[parent].children.len()
+                if kids > 0 && d.nodes[d.nodes[parent].children[kids - 1]].kind == .Text {
+                    let last = d.nodes[parent].children[kids - 1]
+                    d.nodes[last].text.push(text)
+                } else {
+                    let _ = add(mut d, parent, Node { kind: .Text, text: move text })
+                }
+            },
+            .Comment | .Doctype => {},
+        }
+    }
+    d
+}
+
+pub fn Doc.attr(d: Doc, id: u64, name: str) -> Option<str> {
+    for a in d.nodes[id].attrs {
+        if a.name == name { return .Some(a.value.clone()) }
+    }
+    .None
+}
+
+pub fn Doc.attr_or(d: Doc, id: u64, name: str) -> str { d.attr(id, name) ?? "" }
+
+pub fn Doc.has_attr(d: Doc, id: u64, name: str) -> bool {
+    for a in d.nodes[id].attrs {
+        if a.name == name { return true }
+    }
+    false
+}
+
+pub fn Doc.set_attr(mut d: Doc, id: u64, name: str, value: str) {
+    for a in mut d.nodes[id].attrs {
+        if a.name == name {
+            a.value = value.clone()
+            return
+        }
+    }
+    d.nodes[id].attrs.push(Attr { name: name.clone(), value: value.clone() })
+}
+
+pub fn Doc.find_all(d: Doc, tag: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 1..d.nodes.len() {
+        if d.nodes[i].kind == .Element && d.nodes[i].tag == tag { out.push(i) }
+    }
+    out
+}
+
+pub fn Doc.first(d: Doc, tag: str) -> Option<u64> {
+    for i in 1..d.nodes.len() {
+        if d.nodes[i].kind == .Element && d.nodes[i].tag == tag { return .Some(i) }
+    }
+    .None
+}
+
+/// Raw concatenated text of a subtree.
+pub fn Doc.text_of(d: Doc, id: u64) -> str {
+    let out = ""
+    collect(d, id, mut out)
+    out
+}
+
+priv fn collect(d: Doc, id: u64, mut out: str) {
+    let nd = d.nodes[id]
+    if nd.kind == .Text {
+        out.push(nd.text)
+        return
+    }
+    for c in nd.children { collect(d, c, mut out) }
+}
+
+pub fn Doc.title(d: Doc) -> str {
+    match d.first("title") {
+        .Some(t) => sangre.text.collapse(d.text_of(t)),
+        .None => "",
+    }
+}
+
+pub fn Doc.ancestor(d: Doc, id: u64, tag: str) -> Option<u64> {
+    let p = d.nodes[id].parent
+    while p != 0 {
+        if d.nodes[p].tag == tag { return .Some(p) }
+        p = d.nodes[p].parent
+    }
+    .None
+}

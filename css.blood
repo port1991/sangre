@@ -1,0 +1,878 @@
+namespace sangre.css
+
+pub struct Decl {
+    pub prop: str
+    pub value: str
+    pub important: bool = false
+}
+
+pub struct AttrSel {
+    pub name: str
+    pub op: str = ""
+    pub value: str = ""
+}
+
+pub struct Compound {
+    pub tag: str = ""
+    pub id: str = ""
+    pub classes: Vec<str> = []
+    pub attrs: Vec<AttrSel> = []
+    pub pseudo: Vec<str> = []
+    /// Combinator linking this compound to the previous one: ' ', '>', '+', '~'.
+    pub comb: u8 = ' '
+}
+
+pub struct Selector {
+    pub parts: Vec<Compound>
+    pub spec: u64 = 0
+}
+
+pub struct Rule {
+    pub sel: Selector
+    pub decls: Vec<Decl>
+    pub order: u64 = 0
+}
+
+pub struct Sheet {
+    pub rules: Vec<Rule> = []
+    pub viewport: i64 = 1100
+}
+
+priv fn strip_comments(s: str) -> str {
+    if !s.contains("/*") { return sangre.text.own(s) }
+    let out = std.text.with_capacity(s.len())
+    let i: u64 = 0
+    while sangre.text.find_from(s, "/*", i) is .Some(a) {
+        out.push(s[i..a])
+        out.push(" ")
+        match sangre.text.find_from(s, "*/", a + 2) {
+            .Some(b) => i = b + 2,
+            .None => return out,
+        }
+    }
+    out.push(s[i..s.len()])
+    out
+}
+
+/// Finds the index of the brace closing the block that opens at i.
+priv fn block_end(s: str, i: u64) -> u64 {
+    let depth: u64 = 0
+    let j = i
+    let n = s.len()
+    while j < n {
+        let b = s.byte(j)
+        if b == '"' || b == '\'' {
+            j += 1
+            while j < n && s.byte(j) != b {
+                if s.byte(j) == '\\' { j += 1 }
+                j += 1
+            }
+        } else if b == '{' {
+            depth += 1
+        } else if b == '}' {
+            depth -= 1
+            if depth == 0 { return j }
+        }
+        j += 1
+    }
+    n
+}
+
+priv fn split_top(s: str, sep: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let depth: i64 = 0
+    let st: u64 = 0
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == '(' || b == '[' { depth += 1 }
+        if b == ')' || b == ']' { depth -= 1 }
+        if b == '"' || b == '\'' {
+            i += 1
+            while i < n && s.byte(i) != b { i += 1 }
+        } else if b == sep && depth <= 0 {
+            out.push(s[st..i].trim())
+            st = i + 1
+        }
+        i += 1
+    }
+    if st <= n { out.push(s[st..n].trim()) }
+    out
+}
+
+pub fn parse_decls(body: str) -> Vec<Decl> {
+    let out: Vec<Decl> = []
+    for part in split_top(body, ';') {
+        let .Some(c) = sangre.text.find(part, ":") else { continue }
+        let rawp = part[0..c].trim()
+        if rawp.is_empty() || rawp.contains("{") { continue }
+        let prop = if rawp.starts_with("--") { sangre.text.own(rawp) } else { sangre.text.lower(rawp) }
+        let value = part[c + 1..part.len()].trim()
+        let important = false
+        let lv = sangre.text.lower(value)
+        if sangre.text.rfind(lv, "!") is .Some(bang) {
+            if lv[bang + 1..lv.len()].trim() == "important" {
+                important = true
+                value = value[0..bang].trim()
+            }
+        }
+        if value.is_empty() { continue }
+        out.push(Decl { prop: move prop, value: move value, important })
+    }
+    out
+}
+
+priv fn is_ident(b: u8) -> bool { sangre.text.is_alnum(b) || b == '-' || b == '_' || b >= 0x80 }
+
+priv fn read_ident(s: str, mut i: u64) -> str {
+    let out = ""
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if is_ident(b) {
+            let st = i
+            while i < n && is_ident(s.byte(i)) { i += 1 }
+            out.push(s[st..i])
+        } else if b == '\\' && i + 1 < n {
+            let c = s.byte(i + 1)
+            if c < 0x80 { out.push_byte(c) }
+            i += 2
+            while i < n && !s.is_char_boundary(i) { i += 1 }
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn unquote(s: str) -> str {
+    let t = s.trim()
+    if t.len() >= 2 && (t.byte(0) == '"' || t.byte(0) == '\'') && t.byte(t.len() - 1) == t.byte(0) {
+        return sangre.text.sub(t, 1, t.len() - 1)
+    }
+    t
+}
+
+pub fn parse_selector(src: str) -> Option<Selector> {
+    let s = src.trim()
+    let n = s.len()
+    if n == 0 { return .None }
+    let parts: Vec<Compound> = []
+    let i: u64 = 0
+    let comb: u8 = ' '
+    let spec: u64 = 0
+    while i < n {
+        while i < n && sangre.text.is_space(s.byte(i)) { i += 1 }
+        if i >= n { break }
+        let b0 = s.byte(i)
+        if b0 == '>' || b0 == '+' || b0 == '~' {
+            comb = b0
+            i += 1
+            continue
+        }
+        let c = Compound { comb }
+        comb = ' '
+        let any = false
+        while i < n {
+            let b = s.byte(i)
+            if sangre.text.is_space(b) || b == '>' || b == '+' || b == '~' { break }
+            if b == '*' {
+                i += 1
+                any = true
+            } else if b == '#' {
+                i += 1
+                c.id = read_ident(s, mut i)
+                spec += 10000
+                any = true
+            } else if b == '.' {
+                i += 1
+                c.classes.push(read_ident(s, mut i))
+                spec += 100
+                any = true
+            } else if b == '[' {
+                let .Some(e) = sangre.text.find_from(s, "]", i) else { return .None }
+                let inner = s[i + 1..e].trim()
+                i = e + 1
+                let a = AttrSel { name: "" }
+                if sangre.text.find(inner, "=") is .Some(eq) {
+                    let pre = sangre.text.byte_at(inner, if eq > 0 { eq - 1 } else { 0 })
+                    if eq > 0 && (pre == '^' || pre == '$' || pre == '*' || pre == '~' || pre == '|') {
+                        a.name = sangre.text.lower(inner[0..eq - 1].trim())
+                        a.op = sangre.text.sub(inner, eq - 1, eq)
+                    } else {
+                        a.name = sangre.text.lower(inner[0..eq].trim())
+                        a.op = "="
+                    }
+                    a.value = unquote(inner[eq + 1..inner.len()])
+                } else {
+                    a.name = sangre.text.lower(inner)
+                }
+                c.attrs.push(move a)
+                spec += 100
+                any = true
+            } else if b == ':' {
+                i += 1
+                if sangre.text.byte_at(s, i) == ':' { return .None }
+                let p = sangre.text.lower(read_ident(s, mut i))
+                if sangre.text.byte_at(s, i) == '(' {
+                    let depth: u64 = 0
+                    let st = i + 1
+                    while i < n {
+                        if s.byte(i) == '(' { depth += 1 }
+                        if s.byte(i) == ')' {
+                            depth -= 1
+                            if depth == 0 { break }
+                        }
+                        i += 1
+                    }
+                    if i >= n { return .None }
+                    let arg = s[st..i].trim()
+                    i += 1
+                    if p == "not" {
+                        c.pseudo.push("not:$arg")
+                    } else if p == "where" || p == "is" {
+                        c.pseudo.push("is:$arg")
+                    } else if p == "nth-child" {
+                        c.pseudo.push("nth:$arg")
+                    } else {
+                        return .None
+                    }
+                } else {
+                    match p {
+                        "root" | "first-child" | "last-child" | "link" | "only-child" | "first-of-type" | "last-of-type" => c.pseudo.push(move p),
+                        _ => return .None,
+                    }
+                }
+                spec += 100
+                any = true
+            } else if is_ident(b) {
+                c.tag = sangre.text.lower(read_ident(s, mut i))
+                spec += 1
+                any = true
+            } else {
+                return .None
+            }
+        }
+        if !any { return .None }
+        parts.push(move c)
+    }
+    if parts.is_empty() { return .None }
+    .Some(Selector { parts: move parts, spec })
+}
+
+priv fn media_px(v: str) -> i64 {
+    let t = v.trim()
+    if t.ends_with("px") { return (sangre.text.parse_float(t[0..t.len() - 2]) ?? 0.0).to_i64() }
+    if t.ends_with("rem") { return ((sangre.text.parse_float(t[0..t.len() - 3]) ?? 0.0) * 16.0).to_i64() }
+    if t.ends_with("em") { return ((sangre.text.parse_float(t[0..t.len() - 2]) ?? 0.0) * 16.0).to_i64() }
+    0
+}
+
+pub fn media_ok(q: str, vw: i64) -> bool {
+    let l = sangre.text.lower(q)
+    for alt in sangre.text.split(l, ",") {
+        if media_one(alt, vw) { return true }
+    }
+    false
+}
+
+priv fn media_one(q: str, vw: i64) -> bool {
+    let t = q.trim()
+    if t.starts_with("not ") { return false }
+    if t.contains("print") || t.contains("speech") { return false }
+    if t.contains("prefers-color-scheme") && t.contains("dark") { return false }
+    if t.contains("prefers-reduced-motion") && t.contains("reduce") && !t.contains("no-preference") { return false }
+    if t.contains("forced-colors") || t.contains("prefers-contrast") { return false }
+    if t.contains("hover: none") || t.contains("hover:none") || t.contains("pointer: coarse") || t.contains("pointer:coarse") { return false }
+    let i: u64 = 0
+    while sangre.text.find_from(t, "(", i) is .Some(a) {
+        let .Some(b) = sangre.text.find_from(t, ")", a) else { break }
+        let f = t[a + 1..b].trim()
+        i = b + 1
+        if sangre.text.find(f, ":") is .Some(c) {
+            let k = f[0..c].trim()
+            let v = f[c + 1..f.len()].trim()
+            if k == "min-width" && vw < media_px(v) { return false }
+            if k == "max-width" && vw > media_px(v) { return false }
+            if k == "orientation" && v == "portrait" { return false }
+            if k == "min-height" || k == "max-height" || k == "min-resolution" || k == "-webkit-min-device-pixel-ratio" { return false }
+        } else if f.contains("width") {
+            let g = f.replace(" ", "")
+            if sangre.text.find(g, "width>=") is .Some(x) {
+                if vw < media_px(g[x + 7..g.len()]) { return false }
+            } else if sangre.text.find(g, "width<=") is .Some(x) {
+                if vw > media_px(g[x + 7..g.len()]) { return false }
+            } else if sangre.text.find(g, "width>") is .Some(x) {
+                if vw <= media_px(g[x + 6..g.len()]) { return false }
+            } else if sangre.text.find(g, "width<") is .Some(x) {
+                if vw >= media_px(g[x + 6..g.len()]) { return false }
+            } else {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// URLs named by @import rules at the top of a stylesheet.
+pub fn imports(src: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let s = strip_comments(src)
+    let i: u64 = 0
+    while sangre.text.find_from(s, "@import", i) is .Some(a) {
+        let .Some(e) = sangre.text.find_from(s, ";", a) else { break }
+        let body = s[a + 7..e].trim()
+        i = e + 1
+        let target = ""
+        if body.starts_with("url(") {
+            let close = sangre.text.find(body, ")") ?? body.len()
+            target = unquote(body[4..close])
+            let media = if close + 1 < body.len() { body[close + 1..body.len()].trim() } else { "" }
+            if !media.is_empty() && !media_ok(media, 1100) { continue }
+        } else if body.len() > 1 {
+            let q = body.byte(0)
+            let j: u64 = 1
+            while j < body.len() && body.byte(j) != q { j += 1 }
+            target = sangre.text.sub(body, 1, j)
+        }
+        if !target.is_empty() { out.push(move target) }
+    }
+    out
+}
+
+pub fn Sheet.add(mut sh: Sheet, src: str) {
+    let s = strip_comments(src)
+    add_rules(mut sh, s, 0)
+}
+
+priv fn add_rules(mut sh: Sheet, s: str, depth: u64) {
+    if depth > 6 { return }
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if sangre.text.is_space(b) || b == '}' || b == ';' {
+            i += 1
+            continue
+        }
+        if std.text.matches_at(s, i, "<!--") {
+            i += 4
+            continue
+        }
+        if std.text.matches_at(s, i, "-->") {
+            i += 3
+            continue
+        }
+        let j = i
+        while j < n && s.byte(j) != '{' && !(b == '@' && s.byte(j) == ';') { j += 1 }
+        if j >= n { break }
+        if s.byte(j) == ';' {
+            i = j + 1
+            continue
+        }
+        let e = block_end(s, j)
+        let prelude = s[i..j].trim()
+        let body = s[j + 1..e]
+        i = if e < n { e + 1 } else { n }
+        if prelude.starts_with("@") {
+            let lp = sangre.text.lower(prelude)
+            if lp.starts_with("@media") {
+                if media_ok(prelude[6..prelude.len()], sh.viewport) { add_rules(mut sh, body, depth + 1) }
+            } else if lp.starts_with("@supports") || lp.starts_with("@layer") || lp.starts_with("@scope") {
+                add_rules(mut sh, body, depth + 1)
+            }
+            continue
+        }
+        if body.contains("{") && !body.contains(";") { continue }
+        let flat = if body.contains("{") { drop_nested(body) } else { sangre.text.own(body) }
+        let decls = parse_decls(flat)
+        if decls.is_empty() { continue }
+        for one in split_top(prelude, ',') {
+            if parse_selector(one) is .Some(sel) {
+                let order = sh.rules.len()
+                sh.rules.push(Rule { sel: sel.clone(), decls: decls.clone(), order })
+            }
+        }
+    }
+}
+
+priv fn drop_nested(body: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let st: u64 = 0
+    while i < body.len() {
+        let b = body.byte(i)
+        if b == ';' {
+            out.push(body[st..i + 1])
+            st = i + 1
+        } else if b == '{' {
+            let e = block_end(body, i)
+            i = e
+            st = if e < body.len() { e + 1 } else { body.len() }
+        }
+        i += 1
+    }
+    if st < body.len() { out.push(body[st..body.len()]) }
+    out
+}
+
+pub fn has_class(list: str, want: str) -> bool {
+    let n = list.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && sangre.text.is_space(list.byte(i)) { i += 1 }
+        let st = i
+        while i < n && !sangre.text.is_space(list.byte(i)) { i += 1 }
+        if i - st == want.len() && list[st..i] == want { return true }
+    }
+    false
+}
+
+priv fn attr_view(d: sangre.html.Doc, id: u64, name: str) -> view str from { d } {
+    for a in d.nodes[id].attrs {
+        if a.name == name { return a.value }
+    }
+    ""
+}
+
+priv fn elem_index(d: sangre.html.Doc, id: u64) -> (u64, u64) {
+    let p = d.nodes[id].parent
+    let idx: u64 = 0
+    let total: u64 = 0
+    for c in d.nodes[p].children {
+        if d.nodes[c].kind == .Element {
+            total += 1
+            if c == id { idx = total }
+        }
+    }
+    (idx, total)
+}
+
+priv fn nth_ok(arg: str, idx: u64) -> bool {
+    let a = sangre.text.lower(arg).replace(" ", "")
+    if a == "odd" { return idx % 2 == 1 }
+    if a == "even" { return idx % 2 == 0 }
+    if sangre.text.parse_int(a) is .Some(v) { return v == idx.to_i64() }
+    if sangre.text.find(a, "n") is .Some(k) {
+        let cs = a[0..k]
+        let step = if cs == "" || cs == "+" { 1 } else if cs == "-" { -1 } else { sangre.text.parse_int(cs) ?? 0 }
+        let off = if k + 1 < a.len() { sangre.text.parse_int(sangre.text.own(a[k + 1..a.len()]).replace("+", "")) ?? 0 } else { 0 }
+        let x = idx.to_i64() - off
+        if step == 0 { return x == 0 }
+        return x % step == 0 && x / step >= 0
+    }
+    false
+}
+
+priv fn compound_ok(d: sangre.html.Doc, id: u64, c: Compound) -> bool {
+    let nd = d.nodes[id]
+    if nd.kind != .Element { return false }
+    if !c.tag.is_empty() && c.tag != nd.tag { return false }
+    if !c.id.is_empty() && attr_view(d, id, "id") != c.id { return false }
+    if !c.classes.is_empty() {
+        let cl = attr_view(d, id, "class")
+        if cl.is_empty() { return false }
+        for k in c.classes {
+            if !has_class(cl, k) { return false }
+        }
+    }
+    for a in c.attrs {
+        if !d.has_attr(id, a.name) { return false }
+        if a.op.is_empty() { continue }
+        let v = attr_view(d, id, a.name)
+        let ok = match a.op {
+            "=" => v == a.value,
+            "^" => v.starts_with(a.value),
+            "$$" => v.ends_with(a.value),
+            "*" => v.contains(a.value),
+            "~" => has_class(v, a.value),
+            "|" => v == a.value || v.starts_with("${a.value}-"),
+            _ => false,
+        }
+        if !ok { return false }
+    }
+    for p in c.pseudo {
+        if p == "root" {
+            if nd.tag != "html" { return false }
+        } else if p == "link" {
+            if nd.tag != "a" || !d.has_attr(id, "href") { return false }
+        } else if p == "first-child" || p == "first-of-type" {
+            if elem_index(d, id).0 != 1 { return false }
+        } else if p == "last-child" || p == "last-of-type" {
+            let (x, t) = elem_index(d, id)
+            if x != t { return false }
+        } else if p == "only-child" {
+            if elem_index(d, id).1 != 1 { return false }
+        } else if p.starts_with("nth:") {
+            if !nth_ok(p[4..p.len()], elem_index(d, id).0) { return false }
+        } else if p.starts_with("not:") {
+            for one in split_top(p[4..p.len()], ',') {
+                if parse_selector(one) is .Some(s) {
+                    if matches(d, id, s) { return false }
+                }
+            }
+        } else if p.starts_with("is:") {
+            let hit = false
+            for one in split_top(p[3..p.len()], ',') {
+                if parse_selector(one) is .Some(s) {
+                    if matches(d, id, s) { hit = true }
+                }
+            }
+            if !hit { return false }
+        }
+    }
+    true
+}
+
+priv fn prev_elem(d: sangre.html.Doc, id: u64) -> u64 {
+    let p = d.nodes[id].parent
+    let prev: u64 = 0
+    for c in d.nodes[p].children {
+        if c == id { return prev }
+        if d.nodes[c].kind == .Element { prev = c }
+    }
+    0
+}
+
+priv fn match_from(d: sangre.html.Doc, id: u64, s: Selector, k: u64) -> bool {
+    if !compound_ok(d, id, s.parts[k]) { return false }
+    if k == 0 { return true }
+    let comb = s.parts[k].comb
+    if comb == '>' {
+        let p = d.nodes[id].parent
+        return p != 0 && match_from(d, p, s, k - 1)
+    }
+    if comb == '+' {
+        let p = prev_elem(d, id)
+        return p != 0 && match_from(d, p, s, k - 1)
+    }
+    if comb == '~' {
+        let p = prev_elem(d, id)
+        while p != 0 {
+            if match_from(d, p, s, k - 1) { return true }
+            p = prev_elem(d, p)
+        }
+        return false
+    }
+    let p = d.nodes[id].parent
+    while p != 0 {
+        if match_from(d, p, s, k - 1) { return true }
+        p = d.nodes[p].parent
+    }
+    false
+}
+
+pub fn matches(d: sangre.html.Doc, id: u64, s: Selector) -> bool {
+    if s.parts.is_empty() { return false }
+    match_from(d, id, s, s.parts.len() - 1)
+}
+
+priv fn named_color(s: str) -> Option<u32> {
+    match s {
+        "black" => .Some(0x000000),
+        "white" => .Some(0xffffff),
+        "red" => .Some(0xff0000),
+        "green" => .Some(0x008000),
+        "blue" => .Some(0x0000ff),
+        "yellow" => .Some(0xffff00),
+        "orange" => .Some(0xffa500),
+        "purple" => .Some(0x800080),
+        "gray" => .Some(0x808080),
+        "grey" => .Some(0x808080),
+        "silver" => .Some(0xc0c0c0),
+        "maroon" => .Some(0x800000),
+        "olive" => .Some(0x808000),
+        "lime" => .Some(0x00ff00),
+        "aqua" => .Some(0x00ffff),
+        "cyan" => .Some(0x00ffff),
+        "teal" => .Some(0x008080),
+        "navy" => .Some(0x000080),
+        "fuchsia" => .Some(0xff00ff),
+        "magenta" => .Some(0xff00ff),
+        "pink" => .Some(0xffc0cb),
+        "brown" => .Some(0xa52a2a),
+        "gold" => .Some(0xffd700),
+        "indigo" => .Some(0x4b0082),
+        "violet" => .Some(0xee82ee),
+        "crimson" => .Some(0xdc143c),
+        "coral" => .Some(0xff7f50),
+        "salmon" => .Some(0xfa8072),
+        "tomato" => .Some(0xff6347),
+        "khaki" => .Some(0xf0e68c),
+        "beige" => .Some(0xf5f5dc),
+        "ivory" => .Some(0xfffff0),
+        "lavender" => .Some(0xe6e6fa),
+        "tan" => .Some(0xd2b48c),
+        "wheat" => .Some(0xf5deb3),
+        "whitesmoke" => .Some(0xf5f5f5),
+        "gainsboro" => .Some(0xdcdcdc),
+        "lightgray" => .Some(0xd3d3d3),
+        "lightgrey" => .Some(0xd3d3d3),
+        "darkgray" => .Some(0xa9a9a9),
+        "darkgrey" => .Some(0xa9a9a9),
+        "dimgray" => .Some(0x696969),
+        "dimgrey" => .Some(0x696969),
+        "slategray" => .Some(0x708090),
+        "slategrey" => .Some(0x708090),
+        "darkslategray" => .Some(0x2f4f4f),
+        "lightblue" => .Some(0xadd8e6),
+        "skyblue" => .Some(0x87ceeb),
+        "steelblue" => .Some(0x4682b4),
+        "royalblue" => .Some(0x4169e1),
+        "dodgerblue" => .Some(0x1e90ff),
+        "darkblue" => .Some(0x00008b),
+        "midnightblue" => .Some(0x191970),
+        "aliceblue" => .Some(0xf0f8ff),
+        "lightgreen" => .Some(0x90ee90),
+        "darkgreen" => .Some(0x006400),
+        "forestgreen" => .Some(0x228b22),
+        "seagreen" => .Some(0x2e8b57),
+        "limegreen" => .Some(0x32cd32),
+        "darkred" => .Some(0x8b0000),
+        "firebrick" => .Some(0xb22222),
+        "orangered" => .Some(0xff4500),
+        "darkorange" => .Some(0xff8c00),
+        "lightyellow" => .Some(0xffffe0),
+        "rebeccapurple" => .Some(0x663399),
+        "turquoise" => .Some(0x40e0d0),
+        "chocolate" => .Some(0xd2691e),
+        "linen" => .Some(0xfaf0e6),
+        "snow" => .Some(0xfffafa),
+        "azure" => .Some(0xf0ffff),
+        "honeydew" => .Some(0xf0fff0),
+        "mintcream" => .Some(0xf5fffa),
+        "ghostwhite" => .Some(0xf8f8ff),
+        "floralwhite" => .Some(0xfffaf0),
+        "seashell" => .Some(0xfff5ee),
+        "oldlace" => .Some(0xfdf5e6),
+        "lightcyan" => .Some(0xe0ffff),
+        "lightpink" => .Some(0xffb6c1),
+        "hotpink" => .Some(0xff69b4),
+        "deeppink" => .Some(0xff1493),
+        "plum" => .Some(0xdda0dd),
+        "orchid" => .Some(0xda70d6),
+        "sienna" => .Some(0xa0522d),
+        "peru" => .Some(0xcd853f),
+        "goldenrod" => .Some(0xdaa520),
+        "darkgoldenrod" => .Some(0xb8860b),
+        "cornflowerblue" => .Some(0x6495ed),
+        "cadetblue" => .Some(0x5f9ea0),
+        "lightsteelblue" => .Some(0xb0c4de),
+        "powderblue" => .Some(0xb0e0e6),
+        "slateblue" => .Some(0x6a5acd),
+        "darkviolet" => .Some(0x9400d3),
+        "blueviolet" => .Some(0x8a2be2),
+        "mediumseagreen" => .Some(0x3cb371),
+        "olivedrab" => .Some(0x6b8e23),
+        "yellowgreen" => .Some(0x9acd32),
+        "springgreen" => .Some(0x00ff7f),
+        "darkcyan" => .Some(0x008b8b),
+        "lightseagreen" => .Some(0x20b2aa),
+        "indianred" => .Some(0xcd5c5c),
+        "lightcoral" => .Some(0xf08080),
+        "darksalmon" => .Some(0xe9967a),
+        "burlywood" => .Some(0xdeb887),
+        "moccasin" => .Some(0xffe4b5),
+        "navajowhite" => .Some(0xffdead),
+        "papayawhip" => .Some(0xffefd5),
+        "cornsilk" => .Some(0xfff8dc),
+        "lemonchiffon" => .Some(0xfffacd),
+        "antiquewhite" => .Some(0xfaebd7),
+        "bisque" => .Some(0xffe4c4),
+        "peachpuff" => .Some(0xffdab9),
+        "mistyrose" => .Some(0xffe4e1),
+        "lavenderblush" => .Some(0xfff0f5),
+        _ => .None,
+    }
+}
+
+priv fn channel(v: str) -> u32 {
+    let t = v.trim()
+    let f = if t.ends_with("%") { (sangre.text.parse_float(t[0..t.len() - 1]) ?? 0.0) * 2.55 } else { sangre.text.parse_float(t) ?? 0.0 }
+    f.clamp(0.0, 255.0).to_u32()
+}
+
+priv fn alpha_of(v: str) -> f64 {
+    let t = v.trim()
+    if t.ends_with("%") { return (sangre.text.parse_float(t[0..t.len() - 1]) ?? 100.0) / 100.0 }
+    sangre.text.parse_float(t) ?? 1.0
+}
+
+pub fn mix(a: u32, b: u32, t: f64) -> u32 {
+    let k = t.clamp(0.0, 1.0)
+    let r = (((a >> 16) & 255).to_f64() * (1.0 - k) + ((b >> 16) & 255).to_f64() * k).to_u32()
+    let g = (((a >> 8) & 255).to_f64() * (1.0 - k) + ((b >> 8) & 255).to_f64() * k).to_u32()
+    let bl = ((a & 255).to_f64() * (1.0 - k) + (b & 255).to_f64() * k).to_u32()
+    (r << 16) | (g << 8) | bl
+}
+
+priv fn hue(p: f64, q: f64, t0: f64) -> f64 {
+    let t = t0
+    if t < 0.0 { t += 1.0 }
+    if t > 1.0 { t -= 1.0 }
+    if t < 1.0 / 6.0 { return p + (q - p) * 6.0 * t }
+    if t < 0.5 { return q }
+    if t < 2.0 / 3.0 { return p + (q - p) * (2.0 / 3.0 - t) * 6.0 }
+    p
+}
+
+/// Parses a CSS color into 0xRRGGBB. Fully transparent colors yield None.
+pub fn color(v: str) -> Option<u32> {
+    let s = sangre.text.lower(v.trim())
+    if s.is_empty() { return .None }
+    if s.byte(0) == '#' {
+        let h = s[1..s.len()]
+        let vals: Vec<u32> = []
+        for i in 0..h.len() {
+            let x = sangre.text.hex_val(h.byte(i))
+            if x < 0 { return .None }
+            vals.push(x.to_u32())
+        }
+        let n = vals.len()
+        if n == 3 || n == 4 {
+            if n == 4 && vals[3] < 4 { return .None }
+            return .Some((vals[0] * 17) << 16 | (vals[1] * 17) << 8 | (vals[2] * 17))
+        }
+        if n == 6 || n == 8 {
+            let c = (vals[0] * 16 + vals[1]) << 16 | (vals[2] * 16 + vals[3]) << 8 | (vals[4] * 16 + vals[5])
+            if n == 8 {
+                let a = vals[6] * 16 + vals[7]
+                if a < 64 { return .None }
+                return .Some(mix(0xffffff, c, a.to_f64() / 255.0))
+            }
+            return .Some(c)
+        }
+        return .None
+    }
+    if s.starts_with("rgb") || s.starts_with("hsl") {
+        let .Some(a) = sangre.text.find(s, "(") else { return .None }
+        let .Some(b) = sangre.text.rfind(s, ")") else { return .None }
+        if b <= a { return .None }
+        let inner = sangre.text.own(s[a + 1..b]).replace(",", " ").replace("/", " ")
+        let ps = sangre.text.words(inner)
+        if ps.len() < 3 { return .None }
+        let c: u32 = 0
+        if s.starts_with("rgb") {
+            c = channel(ps[0]) << 16 | channel(ps[1]) << 8 | channel(ps[2])
+        } else {
+            let hh = ((sangre.text.parse_float(ps[0].replace("deg", "")) ?? 0.0) % 360.0) / 360.0
+            let ss = (sangre.text.parse_float(ps[1].replace("%", "")) ?? 0.0) / 100.0
+            let ll = (sangre.text.parse_float(ps[2].replace("%", "")) ?? 0.0) / 100.0
+            let q = if ll < 0.5 { ll * (1.0 + ss) } else { ll + ss - ll * ss }
+            let p = 2.0 * ll - q
+            let r = (hue(p, q, hh + 1.0 / 3.0) * 255.0).clamp(0.0, 255.0).to_u32()
+            let g = (hue(p, q, hh) * 255.0).clamp(0.0, 255.0).to_u32()
+            let bl = (hue(p, q, hh - 1.0 / 3.0) * 255.0).clamp(0.0, 255.0).to_u32()
+            c = r << 16 | g << 8 | bl
+        }
+        if ps.len() > 3 {
+            let al = alpha_of(ps[3])
+            if al < 0.25 { return .None }
+            return .Some(mix(0xffffff, c, al))
+        }
+        return .Some(c)
+    }
+    if s.starts_with("light-dark(") && s.ends_with(")") {
+        let ps = split_top(s[11..s.len() - 1], ',')
+        if !ps.is_empty() { return color(ps[0]) }
+    }
+    named_color(s)
+}
+
+@derive(Copy, Eq)
+pub enum Len {
+    Auto
+    Px { v: i64 }
+    Pct { v: i64 }
+}
+
+pub fn Len.resolve(l: Len, base: i64) -> i64 {
+    match l {
+        .Auto => 0,
+        .Px { v } => v,
+        .Pct { v } => base * v / 100,
+    }
+}
+
+/// Parses a length. em is the current font size in px.
+pub fn length(v: str, em: i64, vw: i64) -> Option<Len> {
+    let s = sangre.text.lower(v.trim())
+    if s == "auto" { return .Some(.Auto) }
+    if s == "0" { return .Some(.Px { v: 0 }) }
+    if s.starts_with("calc(") && s.ends_with(")") { return calc(s[5..s.len() - 1], em, vw) }
+    if (s.starts_with("min(") || s.starts_with("max(") || s.starts_with("clamp(")) && s.ends_with(")") {
+        let a = sangre.text.find(s, "(") ?? 0
+        let ps = split_top(s[a + 1..s.len() - 1], ',')
+        if ps.is_empty() { return .None }
+        let pick = if s.starts_with("clamp(") && ps.len() == 3 { 1 } else { 0 }
+        let best = length(ps[pick], em, vw)
+        if s.starts_with("min(") {
+            for p in ps {
+                if length(p, em, vw) is .Some(l) {
+                    if l is .Px { v: _ } { best = .Some(l) }
+                }
+            }
+        }
+        return best
+    }
+    let i: u64 = 0
+    while i < s.len() && (sangre.text.is_digit(s.byte(i)) || s.byte(i) == '.' || s.byte(i) == '-' || s.byte(i) == '+') { i += 1 }
+    if i == 0 { return .None }
+    let .Some(num) = sangre.text.parse_float(s[0..i]) else { return .None }
+    let unit = s[i..s.len()]
+    let f = em.to_f64()
+    let px = match unit {
+        "px" | "" => num,
+        "em" => num * f,
+        "rem" => num * 16.0,
+        "pt" => num * 1.333,
+        "pc" => num * 16.0,
+        "ex" | "ch" => num * f * 0.55,
+        "vw" | "dvw" | "svw" | "lvw" => num * vw.to_f64() / 100.0,
+        "vh" | "dvh" | "svh" | "lvh" => num * 8.0,
+        "vmin" => num * 8.0,
+        "vmax" => num * vw.to_f64() / 100.0,
+        "cm" => num * 37.8,
+        "mm" => num * 3.78,
+        "in" => num * 96.0,
+        "%" => return .Some(.Pct { v: num.clamp(-10000.0, 10000.0).to_i64() }),
+        _ => return .None,
+    }
+    .Some(.Px { v: pxi(px) })
+}
+
+priv fn calc(body: str, em: i64, vw: i64) -> Option<Len> {
+    let ps = sangre.text.words(body)
+    if ps.is_empty() { return .None }
+    let .Some(first) = length(ps[0], em, vw) else { return .None }
+    let acc = first
+    let i: u64 = 1
+    while i + 1 < ps.len() {
+        let op = ps[i]
+        if op == "*" {
+            if acc is .Px { v } {
+                let m = sangre.text.parse_float(ps[i + 1]) ?? 1.0
+                acc = .Px { v: pxi(v.to_f64() * m) }
+            }
+        } else if op == "/" {
+            if acc is .Px { v } {
+                let m = sangre.text.parse_float(ps[i + 1]) ?? 1.0
+                if m != 0.0 { acc = .Px { v: pxi(v.to_f64() / m) } }
+            }
+        } else if op == "+" || op == "-" {
+            if length(ps[i + 1], em, vw) is .Some(o) {
+                if acc is .Px { v } {
+                    if o is .Px { v: w } { acc = .Px { v: if op == "+" { v + w } else { v - w } } }
+                }
+            }
+        }
+        i += 2
+    }
+    .Some(acc)
+}
+
+pub fn pxi(f: f64) -> i64 {
+    let g = f.clamp(-100000.0, 100000.0)
+    if g < 0.0 { (g - 0.5).to_i64() } else { (g + 0.5).to_i64() }
+}
