@@ -1,13 +1,12 @@
 # Sangre DOM binding interface
 
-Status: proposal for review. Nothing here is implemented in Sangre 0.2.
+Status: agreed with sangre-js. Nothing here is implemented in Sangre 0.2.
 
 This file defines the boundary between the Sangre browser and its JavaScript
 engine, [port1991/sangre-js](https://github.com/port1991/sangre-js). The engine's
 own design is in
 [docs/DESIGN.md](https://github.com/port1991/sangre-js/blob/main/docs/DESIGN.md)
-of that repo. Where the two differ, this file is Sangre's side of the agreement
-and lists the differences at the end.
+of that repo. The differences from the earlier draft in that file are listed at the end.
 
 ## Ground rules
 
@@ -203,7 +202,13 @@ pub struct ListenerOpts {
 ```
 
 Listener functions stay inside the engine. Sangre only records counts per
-node and event type. Sangre starts dispatch with `Engine.dispatch_event`.
+node and event type.
+
+Inline `on*` handler attributes, such as `onclick`, are compiled lazily by the
+engine when an event of that type is dispatched. The engine reads the
+attribute with `Host.attr`. When deciding whether to dispatch an event, Sangre
+counts a node that has an `on<type>` attribute as having a listener for that
+event type, even if `listener_added` was never called for it. Sangre starts dispatch with `Engine.dispatch_event`.
 `EventTarget.dispatchEvent` called from script is handled entirely inside the
 engine, using `Host.parent` to walk the path.
 
@@ -312,6 +317,7 @@ pub enum Completion {
 }
 
 pub enum Task {
+    Script { source: str, origin: str }
     Timer { id: TimerId, cb: CallbackId }
     Frame { id: TimerId, cb: CallbackId, time_ms: f64 }
     FetchDone { id: RequestId, result: FetchResult }
@@ -388,10 +394,17 @@ pub trait Engine {
 
 pub struct Collected {
     pub freed_bytes: u64
-    /// Detached nodes whose wrappers were collected.
+    /// Detached nodes whose wrappers were collected, one entry per node.
     pub released: Vec<NodeId> = []
 }
 ```
+
+`Task.Script` runs a classic script as a task. Sangre uses it to queue
+scripts that other scripts inserted and scripts whose `src` has finished
+loading, so no host call re-enters the engine.
+
+sangre-js will test `TaskRun`'s `queued` and `errors` fields with a fake
+`Host`.
 
 `Completion` returns an `Out` copy rather than a raw heap handle, so Sangre
 never holds a value the collector could free. If Sangre later needs to keep a
@@ -405,8 +418,10 @@ live object, a `CallbackId`-style rooted handle can be added.
 - The engine roots a wrapper while its node is connected to the document or
   has listeners. Pending timers, frames and fetches root their callbacks.
 - A wrapper for a detached node without listeners can be collected. The
-  engine reports those nodes in `Collected.released`. Sangre may then destroy
-  the detached subtree if no other node in it is still referenced.
+  engine reports collected wrappers one node at a time in
+  `Collected.released`. Deciding when a whole detached subtree is free stays
+  on Sangre's side. Sangre may destroy the subtree once no node in it is
+  still referenced.
 - When Sangre destroys nodes, it bumps their generations and calls
   `nodes_destroyed` between engine calls. The engine removes the wrappers and
   listeners. Any JavaScript object that still holds the old id fails with
