@@ -13,6 +13,7 @@ pub struct Fetched {
     pub status: u16
     pub ctype: str
     pub body: str
+    pub bytes: Vec<u8> = []
 }
 
 pub enum Error {
@@ -27,7 +28,7 @@ pub fn Error.message(e: Error) -> str {
     }
 }
 
-pub const AGENT: str = "Sangre/0.1"
+pub const AGENT: str = "Sangre/0.2"
 
 pub fn check_url(url: str, lim: Limits) fails { Error } {
     let sc = sangre.url.scheme_of(url)
@@ -76,12 +77,20 @@ priv fn decode_body(bytes: [u8], ctype: str) -> str {
     std.text.from_utf8_lossy(bytes)
 }
 
-pub fn fetch(url: str, method: str, form: str, lim: Limits) -> Fetched needs { http.Client, http.HostLookup, std.sys.Clock } fails { Error } {
+pub struct Opts {
+    pub from: str = ""
+    pub navigation: bool = true
+    pub binary: bool = false
+}
+
+
+pub fn fetch_with(url: str, method: str, form: str, lim: Limits, mut jar: sangre.cookie.Jar, o: Opts) -> Fetched needs { http.Client, http.HostLookup, std.sys.Clock } fails { Error } {
     let cur = sangre.url.without_frag(url)
     let m = sangre.text.own(method)
     let payload = sangre.text.own(form)
     let hops: u64 = 0
     let t0 = std.sys.Clock.now()
+    let crossed = false
     loop {
         check_url(cur, lim)?
         let u = sangre.url.parse(cur) ?? sangre.url.Url { scheme: "", host: "", path: "/" }
@@ -98,14 +107,22 @@ pub fn fetch(url: str, method: str, form: str, lim: Limits) -> Fetched needs { h
         let req = if m == "POST" { http.ClientRequest.post(cur).with_text_body(payload) } else { http.ClientRequest.get(cur) }
         req = req.with_timeout(http.ClientTimeout { connect_ms: left, headers_ms: left, total_ms: left, idle_ms: left }).with_max_response_bytes(lim.max_bytes)
         req.headers.set("user-agent", AGENT) ?? ()
-        req.headers.set("accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5") ?? ()
+        req.headers.set("accept", if o.binary { "image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5" } else { "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5" }) ?? ()
         req.headers.set("accept-language", "en-US,en;q=0.8") ?? ()
         req.headers.set("accept-encoding", "gzip") ?? ()
         if m == "POST" { req.headers.set("content-type", "application/x-www-form-urlencoded") ?? () }
+        let now = sangre.cookie.now_secs()
+        let safe_nav = o.navigation && m == "GET"
+        let ctx = sangre.cookie.context(o.from, cur, safe_nav)
+        if ctx != .SameSite { crossed = true }
+        if crossed && ctx == .SameSite { ctx = if safe_nav { .CrossNavigation } else { .CrossSubresource } }
+        let ck = jar.header(cur, now, ctx)
+        if !ck.is_empty() { req.headers.set("cookie", ck) ?? () }
         let resp = match try http.Client.execute(req) {
             .Ok(r) => move r,
             .Err(e) => fail .Failed { why: e.describe() },
         }
+        for sc in resp.headers.get_all("set-cookie") { jar.store(sc, cur, now) }
         let st = resp.status
         if st == 301 || st == 302 || st == 303 || st == 307 || st == 308 {
             if resp.header("location") is .Some(loc) {
@@ -119,9 +136,19 @@ pub fn fetch(url: str, method: str, form: str, lim: Limits) -> Fetched needs { h
                 continue
             }
         }
+        jar.fetched += resp.body.len()
         let ctype = resp.header("content-type") ?? ""
         let enc = sangre.text.lower(resp.header("content-encoding") ?? "")
-        let body = if enc == "gzip" || enc == "x-gzip" {
+        let gz = enc == "gzip" || enc == "x-gzip"
+        if o.binary {
+            let raw = if gz {
+                std.compress.gzip.decompress(resp.body, lim.max_bytes) catch { _ => fail .Failed { why: "could not decode gzip body (limit ${lim.max_bytes} bytes)" } }
+            } else {
+                resp.body.clone()
+            }
+            return Fetched { url: move cur, status: st, ctype: move ctype, body: "", bytes: move raw }
+        }
+        let body = if gz {
             let raw = std.compress.gzip.decompress(resp.body, lim.max_bytes) catch { _ => fail .Failed { why: "could not decode gzip body (limit ${lim.max_bytes} bytes)" } }
             decode_body(raw, ctype)
         } else {

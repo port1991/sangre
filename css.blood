@@ -263,6 +263,10 @@ pub fn parse_selector(src: str) -> Option<Selector> {
 
 priv fn media_px(v: str) -> i64 {
     let t = v.trim()
+    if t.contains("(") {
+        if length(t, 16, 1200) is .Some(l) { return l.resolve(1200) }
+        return 0
+    }
     if t.ends_with("px") { return (sangre.text.parse_float(t[0..t.len() - 2]) ?? 0.0).to_i64() }
     if t.ends_with("rem") { return ((sangre.text.parse_float(t[0..t.len() - 3]) ?? 0.0) * 16.0).to_i64() }
     if t.ends_with("em") { return ((sangre.text.parse_float(t[0..t.len() - 2]) ?? 0.0) * 16.0).to_i64() }
@@ -279,7 +283,17 @@ pub fn media_ok(q: str, vw: i64) -> bool {
 
 priv fn media_one(q: str, vw: i64) -> bool {
     let t = q.trim()
-    if t.starts_with("not ") { return false }
+    if t.starts_with("not ") {
+        let rest = t[4..t.len()].trim()
+        if rest.starts_with("(") { return !media_one(rest, vw) }
+        return false
+    }
+    if t.contains(" or ") && !t.contains(" and ") {
+        for alt in sangre.text.split(t, " or ") {
+            if media_one(alt, vw) { return true }
+        }
+        return false
+    }
     if t.contains("print") || t.contains("speech") { return false }
     if t.contains("prefers-color-scheme") && t.contains("dark") { return false }
     if t.contains("prefers-reduced-motion") && t.contains("reduce") && !t.contains("no-preference") { return false }
@@ -287,7 +301,17 @@ priv fn media_one(q: str, vw: i64) -> bool {
     if t.contains("hover: none") || t.contains("hover:none") || t.contains("pointer: coarse") || t.contains("pointer:coarse") { return false }
     let i: u64 = 0
     while sangre.text.find_from(t, "(", i) is .Some(a) {
-        let .Some(b) = sangre.text.find_from(t, ")", a) else { break }
+        let b = a
+        let depth: u64 = 0
+        while b < t.len() {
+            if t.byte(b) == '(' { depth += 1 }
+            if t.byte(b) == ')' {
+                depth -= 1
+                if depth == 0 { break }
+            }
+            b += 1
+        }
+        if b >= t.len() { break }
         let f = t[a + 1..b].trim()
         i = b + 1
         if sangre.text.find(f, ":") is .Some(c) {
@@ -298,7 +322,7 @@ priv fn media_one(q: str, vw: i64) -> bool {
             if k == "orientation" && v == "portrait" { return false }
             if k == "min-height" || k == "max-height" || k == "min-resolution" || k == "-webkit-min-device-pixel-ratio" { return false }
         } else if f.contains("width") {
-            let g = f.replace(" ", "")
+            let g = f.replace(" <", "<").replace("< ", "<").replace(" >", ">").replace("> ", ">")
             if sangre.text.find(g, "width>=") is .Some(x) {
                 if vw < media_px(g[x + 7..g.len()]) { return false }
             } else if sangre.text.find(g, "width<=") is .Some(x) {
@@ -313,6 +337,63 @@ priv fn media_one(q: str, vw: i64) -> bool {
         }
     }
     true
+}
+
+pub struct FontFace {
+    pub family: str
+    pub url: str
+    pub bold: bool = false
+}
+
+/// @font-face rules with a TrueType, WOFF or WOFF2 source.
+pub fn font_faces(src: str) -> Vec<FontFace> {
+    let out: Vec<FontFace> = []
+    if !src.contains("@font-face") { return out }
+    let s = strip_comments(src)
+    let i: u64 = 0
+    while sangre.text.find_from(s, "@font-face", i) is .Some(a) {
+        let .Some(o) = sangre.text.find_from(s, "{", a) else { break }
+        let e = block_end(s, o)
+        i = if e < s.len() { e + 1 } else { s.len() }
+        let family = ""
+        let url = ""
+        let bold = false
+        let skip = false
+        for d in parse_decls(s[o + 1..e]) {
+            let lv = sangre.text.lower(d.value)
+            match d.prop {
+                "font-family" => { family = sangre.text.lower(unquote(d.value)) },
+                "font-weight" => {
+                    let ws = sangre.text.words(lv)
+                    if !ws.is_empty() { bold = ws[0] == "bold" || (sangre.text.parse_int(ws[0]) ?? 400) >= 600 }
+                },
+                "font-style" => { if lv.contains("italic") || lv.contains("oblique") { skip = true } },
+                "unicode-range" => {
+                    let r = lv.replace(" ", "")
+                    if !(r.contains("u+0-") || r.contains("u+00??") || r.contains("u+0??") || r.contains("u+0000-") || r.contains("u+00-") || r.contains("u+20-") || r.contains("u+0020-") || r.contains("u+0-ff")) { skip = true }
+                },
+                "src" => {
+                    let best: i64 = 0
+                    for cand in split_top(d.value, ',') {
+                        let lc = sangre.text.lower(cand)
+                        let .Some(u) = sangre.text.find(lc, "url(") else { continue }
+                        let .Some(c) = sangre.text.find_from(cand, ")", u) else { continue }
+                        let target = unquote(cand[u + 4..c])
+                        let lt = sangre.text.lower(target)
+                        let path = sangre.text.sub(lt, 0, sangre.text.find(lt, "?") ?? lt.len())
+                        let score = if lc.contains("woff2") || path.ends_with(".woff2") { 3 } else if lc.contains("woff") || path.ends_with(".woff") { 2 } else if lc.contains("truetype") || path.ends_with(".ttf") { 1 } else { 0 }
+                        if score > best {
+                            best = score
+                            url = move target
+                        }
+                    }
+                },
+                _ => {},
+            }
+        }
+        if !skip && !family.is_empty() && !url.is_empty() { out.push(FontFace { family: move family, url: move url, bold }) }
+    }
+    out
 }
 
 /// URLs named by @import rules at the top of a stylesheet.
@@ -379,6 +460,8 @@ priv fn add_rules(mut sh: Sheet, s: str, depth: u64) {
             let lp = sangre.text.lower(prelude)
             if lp.starts_with("@media") {
                 if media_ok(prelude[6..prelude.len()], sh.viewport) { add_rules(mut sh, body, depth + 1) }
+            } else if lp.starts_with("@supports not") {
+                continue
             } else if lp.starts_with("@supports") || lp.starts_with("@layer") || lp.starts_with("@scope") {
                 add_rules(mut sh, body, depth + 1)
             }
@@ -800,22 +883,7 @@ pub fn length(v: str, em: i64, vw: i64) -> Option<Len> {
     let s = sangre.text.lower(v.trim())
     if s == "auto" { return .Some(.Auto) }
     if s == "0" { return .Some(.Px { v: 0 }) }
-    if s.starts_with("calc(") && s.ends_with(")") { return calc(s[5..s.len() - 1], em, vw) }
-    if (s.starts_with("min(") || s.starts_with("max(") || s.starts_with("clamp(")) && s.ends_with(")") {
-        let a = sangre.text.find(s, "(") ?? 0
-        let ps = split_top(s[a + 1..s.len() - 1], ',')
-        if ps.is_empty() { return .None }
-        let pick = if s.starts_with("clamp(") && ps.len() == 3 { 1 } else { 0 }
-        let best = length(ps[pick], em, vw)
-        if s.starts_with("min(") {
-            for p in ps {
-                if length(p, em, vw) is .Some(l) {
-                    if l is .Px { v: _ } { best = .Some(l) }
-                }
-            }
-        }
-        return best
-    }
+    if (s.starts_with("calc(") || s.starts_with("min(") || s.starts_with("max(") || s.starts_with("clamp(")) && s.ends_with(")") { return calc(s, em, vw) }
     let i: u64 = 0
     while i < s.len() && (sangre.text.is_digit(s.byte(i)) || s.byte(i) == '.' || s.byte(i) == '-' || s.byte(i) == '+') { i += 1 }
     if i == 0 { return .None }
@@ -842,34 +910,113 @@ pub fn length(v: str, em: i64, vw: i64) -> Option<Len> {
     .Some(.Px { v: pxi(px) })
 }
 
-priv fn calc(body: str, em: i64, vw: i64) -> Option<Len> {
-    let ps = sangre.text.words(body)
-    if ps.is_empty() { return .None }
-    let .Some(first) = length(ps[0], em, vw) else { return .None }
-    let acc = first
-    let i: u64 = 1
-    while i + 1 < ps.len() {
-        let op = ps[i]
-        if op == "*" {
-            if acc is .Px { v } {
-                let m = sangre.text.parse_float(ps[i + 1]) ?? 1.0
-                acc = .Px { v: pxi(v.to_f64() * m) }
-            }
-        } else if op == "/" {
-            if acc is .Px { v } {
-                let m = sangre.text.parse_float(ps[i + 1]) ?? 1.0
-                if m != 0.0 { acc = .Px { v: pxi(v.to_f64() / m) } }
-            }
-        } else if op == "+" || op == "-" {
-            if length(ps[i + 1], em, vw) is .Some(o) {
-                if acc is .Px { v } {
-                    if o is .Px { v: w } { acc = .Px { v: if op == "+" { v + w } else { v - w } } }
-                }
+priv struct Calc {
+    toks: Vec<str>
+    i: u64 = 0
+    em: i64
+    vw: i64
+    pct: bool = false
+    bad: bool = false
+}
+
+priv fn calc_tokens(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let c = s.byte(i)
+        if sangre.text.is_space(c) { i += 1; continue }
+        if c == '(' || c == ')' || c == '*' || c == '/' || c == '+' || c == ',' {
+            out.push(sangre.text.sub(s, i, i + 1))
+            i += 1
+            continue
+        }
+        if c == '-' {
+            let prev = if out.is_empty() { "(" } else { out[out.len() - 1].clone() }
+            if prev != "(" && prev != "*" && prev != "/" && prev != "+" && prev != "-" && prev != "," {
+                out.push("-")
+                i += 1
+                continue
             }
         }
-        i += 2
+        let st = i
+        i += 1
+        while i < n {
+            let d = s.byte(i)
+            if sangre.text.is_space(d) || d == '(' || d == ')' || d == '*' || d == '/' || d == '+' || d == ',' { break }
+            i += 1
+        }
+        out.push(sangre.text.sub(s, st, i))
     }
-    .Some(acc)
+    out
+}
+
+priv fn Calc.peek(k: Calc) -> view str from { k } {
+    if k.i < k.toks.len() { k.toks[k.i] } else { "" }
+}
+
+priv fn Calc.sum(mut k: Calc, depth: u64) -> f64 {
+    let v = k.prod(depth)
+    while k.peek() == "+" || k.peek() == "-" {
+        let plus = k.peek() == "+"
+        k.i += 1
+        let o = k.prod(depth)
+        v = if plus { v + o } else { v - o }
+    }
+    v
+}
+
+priv fn Calc.prod(mut k: Calc, depth: u64) -> f64 {
+    let v = k.atom(depth)
+    while k.peek() == "*" || k.peek() == "/" {
+        let mul = k.peek() == "*"
+        k.i += 1
+        let o = k.atom(depth)
+        if mul { v *= o } else if o != 0.0 { v /= o }
+    }
+    v
+}
+
+priv fn Calc.atom(mut k: Calc, depth: u64) -> f64 {
+    if depth > 12 || k.i >= k.toks.len() { k.bad = true; return 0.0 }
+    let t = k.toks[k.i].clone()
+    k.i += 1
+    if t == "(" {
+        let v = k.sum(depth + 1)
+        if k.peek() == ")" { k.i += 1 }
+        return v
+    }
+    if k.peek() == "(" && (t == "calc" || t == "min" || t == "max" || t == "clamp") {
+        k.i += 1
+        let args: Vec<f64> = [k.sum(depth + 1)]
+        while k.peek() == "," {
+            k.i += 1
+            args.push(k.sum(depth + 1))
+        }
+        if k.peek() == ")" { k.i += 1 }
+        let r = args[0]
+        if t == "min" { for x in args { r = std.num.min(r, x) } }
+        if t == "max" { for x in args { r = std.num.max(r, x) } }
+        if t == "clamp" && args.len() == 3 { r = std.num.max(args[0], std.num.min(args[1], args[2])) }
+        return r
+    }
+    if sangre.text.parse_float(t) is .Some(f) { return f }
+    match length(t, k.em, k.vw) {
+        .Some(l) => match l {
+            .Px { v } => v.to_f64(),
+            .Pct { v } => { k.pct = true; v.to_f64() },
+            .Auto => { k.bad = true; 0.0 },
+        },
+        .None => { k.bad = true; 0.0 },
+    }
+}
+
+priv fn calc(body: str, em: i64, vw: i64) -> Option<Len> {
+    let k = Calc { toks: calc_tokens(body), em, vw }
+    if k.toks.is_empty() { return .None }
+    let v = k.sum(0)
+    if k.bad { return .None }
+    if k.pct { .Some(.Pct { v: pxi(v) }) } else { .Some(.Px { v: pxi(v) }) }
 }
 
 pub fn pxi(f: f64) -> i64 {

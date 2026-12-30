@@ -1,0 +1,396 @@
+namespace sangre.webfont
+
+pub const MAX_FONT: u64 = 8388608
+
+priv struct Table {
+    tag: u64
+    data: Vec<u8>
+}
+
+priv fn put16(mut b: Vec<u8>, v: u64) {
+    b.push(((v >> 8) & 255).to_u8())
+    b.push((v & 255).to_u8())
+}
+
+priv fn put32(mut b: Vec<u8>, v: u64) {
+    put16(mut b, (v >> 16) & 0xffff)
+    put16(mut b, v & 0xffff)
+}
+
+priv fn build(flavor: u64, tables: Vec<Table>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n = tables.len()
+    put32(mut out, flavor)
+    put16(mut out, n)
+    put16(mut out, 0)
+    put16(mut out, 0)
+    put16(mut out, 0)
+    let off = 12 + n * 16
+    for t in tables {
+        put32(mut out, t.tag)
+        put32(mut out, 0)
+        put32(mut out, off)
+        put32(mut out, t.data.len())
+        off += (t.data.len() + 3) & ~3
+    }
+    for t in tables {
+        out.append_cloned(t.data)
+        while out.len() % 4 != 0 { out.push(0) }
+    }
+    out
+}
+
+/// Converts a TTF, WOFF or WOFF2 file into sfnt bytes.
+pub fn to_sfnt(move bytes: Vec<u8>) -> Option<Vec<u8>> {
+    if bytes.len() < 12 { return .None }
+    let sig = sangre.ttf.u32at(bytes, 0)
+    if sig == sangre.ttf.tag("wOFF") { return woff(bytes) }
+    if sig == sangre.ttf.tag("wOF2") { return woff2(bytes) }
+    if sig == 0x00010000 || sig == sangre.ttf.tag("true") { return .Some(move bytes) }
+    .None
+}
+
+priv fn woff(b: Vec<u8>) -> Option<Vec<u8>> {
+    let flavor = sangre.ttf.u32at(b, 4)
+    let n = sangre.ttf.u16at(b, 12)
+    if n == 0 || n > 64 || 44 + n * 20 > b.len() { return .None }
+    let tables: Vec<Table> = []
+    let total: u64 = 0
+    for k in 0..n {
+        let r = 44 + k * 20
+        let tag = sangre.ttf.u32at(b, r)
+        let off = sangre.ttf.u32at(b, r + 4)
+        let clen = sangre.ttf.u32at(b, r + 8)
+        let olen = sangre.ttf.u32at(b, r + 12)
+        total += olen
+        if off + clen > b.len() || total > MAX_FONT { return .None }
+        let data = if clen < olen {
+            std.compress.deflate.inflate_zlib(b[off..off + clen], std.compress.deflate.Options { max_out: olen }) ?? return .None
+        } else {
+            b.slice(off, off + clen)
+        }
+        if data.len() != olen { return .None }
+        tables.push(Table { tag, data: move data })
+    }
+    .Some(build(flavor, tables))
+}
+
+@derive(Copy)
+priv struct Cur {
+    at: u64
+    end: u64
+    bad: bool = false
+}
+
+priv fn Cur.u8(mut c: Cur, b: [u8]) -> u64 {
+    if c.at >= c.end || c.at >= b.len() {
+        c.bad = true
+        return 0
+    }
+    c.at += 1
+    b[c.at - 1].to_u64()
+}
+
+priv fn Cur.u16(mut c: Cur, b: [u8]) -> u64 {
+    let h = c.u8(b)
+    (h << 8) | c.u8(b)
+}
+
+priv fn Cur.u32(mut c: Cur, b: [u8]) -> u64 {
+    let h = c.u16(b)
+    (h << 16) | c.u16(b)
+}
+
+priv fn Cur.base128(mut c: Cur, b: [u8]) -> u64 {
+    let v: u64 = 0
+    for k in 0..5 {
+        let x = c.u8(b)
+        if k == 0 && x == 0x80 { c.bad = true }
+        v = (v << 7) | (x & 127)
+        if (x & 128) == 0 { return v }
+    }
+    c.bad = true
+    0
+}
+
+priv fn Cur.u255(mut c: Cur, b: [u8]) -> u64 {
+    let x = c.u8(b)
+    if x == 253 { return c.u16(b) }
+    if x == 255 { return c.u8(b) + 253 }
+    if x == 254 { return c.u8(b) + 506 }
+    x
+}
+
+priv fn known_tag(i: u64) -> u64 {
+    let names = ["cmap", "head", "hhea", "hmtx", "maxp", "name", "OS/2", "post", "cvt ", "fpgm", "glyf", "loca", "prep", "CFF ", "VORG", "EBDT", "EBLC", "gasp", "hdmx", "kern", "LTSH", "PCLT", "VDMX", "vhea", "vmtx", "BASE", "GDEF", "GPOS", "GSUB", "EBSC", "JSTF", "MATH", "CBDT", "CBLC", "COLR", "CPAL", "SVG ", "sbix", "acnt", "avar", "bdat", "bloc", "bsln", "cvar", "fdsc", "feat", "fmtx", "fvar", "gvar", "hsty", "just", "lcar", "mort", "morx", "opbd", "prop", "trak", "Zapf", "Silf", "Glat", "Gloc", "Feat", "Sill"]
+    sangre.ttf.tag(names[i])
+}
+
+priv fn signed(flag: u64, v: u64) -> i64 { if (flag & 1) != 0 { v.to_i64() } else { -v.to_i64() } }
+
+priv fn triplet(mut c: Cur, b: [u8], flag0: u64) -> (i64, i64) {
+    let f = flag0 & 127
+    if f < 10 { return (0, signed(f, ((f & 14) << 7) + c.u8(b))) }
+    if f < 20 { return (signed(f, (((f - 10) & 14) << 7) + c.u8(b)), 0) }
+    if f < 84 {
+        let b0 = f - 20
+        let b1 = c.u8(b)
+        return (signed(f, 1 + (b0 & 0x30) + (b1 >> 4)), signed(f >> 1, 1 + ((b0 & 0x0c) << 2) + (b1 & 15)))
+    }
+    if f < 120 {
+        let b0 = f - 84
+        let x = c.u8(b)
+        let y = c.u8(b)
+        return (signed(f, 1 + ((b0 / 12) << 8) + x), signed(f >> 1, 1 + (((b0 % 12) >> 2) << 8) + y))
+    }
+    if f < 124 {
+        let a = c.u8(b)
+        let m = c.u8(b)
+        let d = c.u8(b)
+        return (signed(f, (a << 4) + (m >> 4)), signed(f >> 1, ((m & 15) << 8) + d))
+    }
+    let x = c.u16(b)
+    let y = c.u16(b)
+    (signed(f, x), signed(f >> 1, y))
+}
+
+priv fn i16(v: u64) -> i64 { if v >= 32768 { v.to_i64() - 65536 } else { v.to_i64() } }
+priv fn puti(mut b: Vec<u8>, v: i64) { put16(mut b, (if v < 0 { v + 65536 } else { v }).to_u64() & 0xffff) }
+
+priv struct Glyf {
+    glyf: Vec<u8>
+    loca: Vec<u8>
+    xmins: Vec<i64>
+}
+
+priv fn rebuild_glyf(t: [u8]) -> Option<Glyf> {
+    let h = Cur { at: 0, end: t.len() }
+    let _ = h.u16(t)
+    let _ = h.u16(t)
+    let ng = h.u16(t)
+    let _ = h.u16(t)
+    let sizes: Vec<u64> = []
+    for _ in 0..7 { sizes.push(h.u32(t)) }
+    if h.bad { return .None }
+    let cs: Vec<Cur> = []
+    let at: u64 = 36
+    for s in sizes {
+        if at + s > t.len() { return .None }
+        cs.push(Cur { at, end: at + s })
+        at += s
+    }
+    let nc = cs[0]
+    let np = cs[1]
+    let fl = cs[2]
+    let gl = cs[3]
+    let co = cs[4]
+    let bb = cs[5]
+    let ins = cs[6]
+    let bbmap = bb.at
+    bb.at += ((ng + 31) / 32) * 4
+    let out = Glyf { glyf: [], loca: [], xmins: Vec.with_capacity(ng) }
+    for g in 0..ng {
+        put32(mut out.loca, out.glyf.len())
+        let n = i16(nc.u16(t))
+        let has_bb = (sangre.ttf.u8at(t, bbmap + g / 8) & (0x80 >> (g % 8))) != 0
+        if n == 0 {
+            out.xmins.push(0)
+            continue
+        }
+        let bx: i64 = 0
+        let by: i64 = 0
+        let bx2: i64 = 0
+        let by2: i64 = 0
+        if has_bb {
+            bx = i16(bb.u16(t))
+            by = i16(bb.u16(t))
+            bx2 = i16(bb.u16(t))
+            by2 = i16(bb.u16(t))
+        }
+        if n < 0 {
+            if !has_bb { return .None }
+            puti(mut out.glyf, -1)
+            puti(mut out.glyf, bx)
+            puti(mut out.glyf, by)
+            puti(mut out.glyf, bx2)
+            puti(mut out.glyf, by2)
+            let start = co.at
+            let instr = false
+            loop {
+                let f = co.u16(t)
+                let _ = co.u16(t)
+                co.at += if (f & 1) != 0 { 4 } else { 2 }
+                if (f & 8) != 0 { co.at += 2 } else if (f & 0x40) != 0 { co.at += 4 } else if (f & 0x80) != 0 { co.at += 8 }
+                if (f & 0x100) != 0 { instr = true }
+                if co.bad || co.at > co.end { return .None }
+                if (f & 0x20) == 0 { break }
+            }
+            copy(mut out.glyf, t, start, co.at)
+            if instr {
+                let il = gl.u255(t)
+                if ins.at + il > ins.end { return .None }
+                put16(mut out.glyf, il)
+                copy(mut out.glyf, t, ins.at, ins.at + il)
+                ins.at += il
+            }
+            out.xmins.push(bx)
+        } else {
+            let cnt = n.to_u64()
+            let ends: Vec<u64> = Vec.with_capacity(cnt)
+            let total: u64 = 0
+            for _ in 0..cnt {
+                total += np.u255(t)
+                if np.bad || total == 0 || total > 65535 { return .None }
+                ends.push(total - 1)
+            }
+            let dxs: Vec<i64> = Vec.with_capacity(total)
+            let dys: Vec<i64> = Vec.with_capacity(total)
+            let ons: Vec<u8> = Vec.with_capacity(total)
+            let x: i64 = 0
+            let y: i64 = 0
+            let mx: i64 = 0
+            let my: i64 = 0
+            let xx: i64 = 0
+            let xy: i64 = 0
+            for k in 0..total {
+                let f = fl.u8(t)
+                let (dx, dy) = triplet(mut gl, t, f)
+                dxs.push(dx)
+                dys.push(dy)
+                ons.push(if (f & 128) != 0 { 0 } else { 1 })
+                x += dx
+                y += dy
+                if k == 0 {
+                    mx = x
+                    xx = x
+                    my = y
+                    xy = y
+                } else {
+                    mx = std.num.min(mx, x)
+                    xx = std.num.max(xx, x)
+                    my = std.num.min(my, y)
+                    xy = std.num.max(xy, y)
+                }
+            }
+            if !has_bb {
+                bx = mx
+                by = my
+                bx2 = xx
+                by2 = xy
+            }
+            let il = gl.u255(t)
+            if ins.at + il > ins.end { return .None }
+            puti(mut out.glyf, n)
+            puti(mut out.glyf, bx)
+            puti(mut out.glyf, by)
+            puti(mut out.glyf, bx2)
+            puti(mut out.glyf, by2)
+            for e in ends { put16(mut out.glyf, e) }
+            put16(mut out.glyf, il)
+            copy(mut out.glyf, t, ins.at, ins.at + il)
+            ins.at += il
+            out.glyf.append_cloned(ons)
+            for d in dxs { puti(mut out.glyf, d) }
+            for d in dys { puti(mut out.glyf, d) }
+            out.xmins.push(bx)
+        }
+        if nc.bad || fl.bad || gl.bad || bb.bad { return .None }
+        while out.glyf.len() % 4 != 0 { out.glyf.push(0) }
+        if out.glyf.len() > MAX_FONT * 2 { return .None }
+    }
+    put32(mut out.loca, out.glyf.len())
+    .Some(move out)
+}
+
+priv fn woff2(b: Vec<u8>) -> Option<Vec<u8>> {
+    if b.len() < 48 { return .None }
+    let flavor = sangre.ttf.u32at(b, 4)
+    if flavor != 0x00010000 && flavor != sangre.ttf.tag("true") { return .None }
+    let n = sangre.ttf.u16at(b, 12)
+    let total_sfnt = sangre.ttf.u32at(b, 16)
+    let clen = sangre.ttf.u32at(b, 20)
+    if n == 0 || n > 64 || total_sfnt > MAX_FONT { return .None }
+    let c = Cur { at: 48, end: b.len() }
+    let tags: Vec<u64> = []
+    let lens: Vec<u64> = []
+    let trans: Vec<bool> = []
+    let glyf_t = sangre.ttf.tag("glyf")
+    let loca_t = sangre.ttf.tag("loca")
+    let hmtx_t = sangre.ttf.tag("hmtx")
+    let sum: u64 = 0
+    for _ in 0..n {
+        let f = c.u8(b)
+        let idx = f & 63
+        let tag = if idx == 63 { c.u32(b) } else { known_tag(idx) }
+        let ver = f >> 6
+        let olen = c.base128(b)
+        let tr = if tag == glyf_t || tag == loca_t { ver == 0 } else { ver != 0 }
+        let len = if tr { c.base128(b) } else { olen }
+        if tr && tag != glyf_t && tag != loca_t && tag != hmtx_t { return .None }
+        sum += len
+        if c.bad || sum > MAX_FONT { return .None }
+        tags.push(tag)
+        lens.push(len)
+        trans.push(tr)
+    }
+    if c.at + clen > b.len() { return .None }
+    let raw = brotli.decompress(b[c.at..c.at + clen], sum + 16) ?? return .None
+    if raw.len() < sum { return .None }
+    let tables: Vec<Table> = []
+    let at: u64 = 0
+    let rebuilt: Option<Glyf> = .None
+    let hmtx_raw: Vec<u8> = []
+    for k in 0..n {
+        let part = raw.slice(at, at + lens[k])
+        at += lens[k]
+        if trans[k] {
+            if tags[k] == glyf_t {
+                rebuilt = rebuild_glyf(part)
+                if rebuilt.is_none() { return .None }
+            } else if tags[k] == hmtx_t {
+                hmtx_raw = move part
+            }
+            continue
+        }
+        tables.push(Table { tag: tags[k], data: move part })
+    }
+    let xmins: Vec<i64> = []
+    if (move rebuilt) is .Some(g) {
+        let Glyf { glyf, loca, xmins: xs } = move g
+        tables.push(Table { tag: glyf_t, data: move glyf })
+        tables.push(Table { tag: loca_t, data: move loca })
+        xmins = move xs
+        for k in 0..tables.len() {
+            if tables[k].tag == sangre.ttf.tag("head") && tables[k].data.len() >= 54 {
+                tables[k].data[50] = 0
+                tables[k].data[51] = 1
+            }
+        }
+    }
+    if !hmtx_raw.is_empty() {
+        let nm: u64 = 0
+        for t in tables {
+            if t.tag == sangre.ttf.tag("hhea") { nm = sangre.ttf.u16at(t.data, 34) }
+        }
+        if nm == 0 || xmins.len() < nm { return .None }
+        let hc = Cur { at: 0, end: hmtx_raw.len() }
+        let flags = hc.u8(hmtx_raw)
+        let advs: Vec<u64> = []
+        for _ in 0..nm { advs.push(hc.u16(hmtx_raw)) }
+        let hm: Vec<u8> = []
+        for k in 0..nm {
+            put16(mut hm, advs[k])
+            if (flags & 1) != 0 { puti(mut hm, xmins[k]) } else { put16(mut hm, hc.u16(hmtx_raw)) }
+        }
+        for k in nm..xmins.len() {
+            if (flags & 2) != 0 { puti(mut hm, xmins[k]) } else { put16(mut hm, hc.u16(hmtx_raw)) }
+        }
+        if hc.bad { return .None }
+        tables.push(Table { tag: hmtx_t, data: move hm })
+    }
+    .Some(build(flavor, tables))
+}
+
+priv fn copy(mut out: Vec<u8>, t: [u8], a: u64, b: u64) {
+    for i in a..b { out.push(t[i]) }
+}

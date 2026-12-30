@@ -4,6 +4,8 @@ pub struct Bridge {
     pub sessions: Vec<sangre.session.Session> = []
     pub limits: sangre.net.Limits
     pub max_sessions: u64 = 16
+    pub profile: str = ""
+    pub seed: sangre.cookie.Jar = sangre.cookie.Jar {}
 }
 
 pub struct Outcome {
@@ -32,7 +34,9 @@ pub fn Bridge.slot(mut b: Bridge, id: str) -> Option<u64> {
         if b.sessions[i].id == id { return .Some(i) }
     }
     if b.sessions.len() >= b.max_sessions { return .None }
-    b.sessions.push(sangre.session.Session.new(id, b.limits))
+    let s = sangre.session.Session.new(id, b.limits)
+    if !b.profile.is_empty() { s.jar = b.seed.clone() }
+    b.sessions.push(move s)
     .Some(b.sessions.len() - 1)
 }
 
@@ -45,6 +49,7 @@ pub fn Bridge.call(mut b: Bridge, tool: str, a: Args) -> Outcome needs { http.Cl
     if tool == "close_session" {
         for i in 0..b.sessions.len() {
             if b.sessions[i].id == a.session {
+                if !b.profile.is_empty() { b.seed = b.sessions[i].jar.clone() }
                 let _ = b.sessions.remove(i) ?? return bad("could not close session")
                 return good("closed session ${a.session}")
             }
@@ -227,7 +232,7 @@ pub fn Bridge.handle(mut b: Bridge, line: str) -> str needs { http.Client, http.
                 let want = p.str_or("protocolVersion", "") ?? ""
                 if want == "2024-11-05" || want == "2025-03-26" || want == "2025-06-18" || want == "2025-11-25" { ver = want }
             }
-            reply(id, "{\"protocolVersion\":\"$ver\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sangre\",\"version\":\"0.1.0\"},\"instructions\":\"Sangre is a headless text browser without JavaScript. Pass a distinct session id per agent.\"}")
+            reply(id, "{\"protocolVersion\":\"$ver\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sangre\",\"version\":\"0.2.0\"},\"instructions\":\"Sangre is a headless text browser without JavaScript. Pass a distinct session id per agent.\"}")
         },
         "ping" => reply(id, "{}"),
         "tools/list" => reply(id, tools_list()),
@@ -246,8 +251,28 @@ pub fn Bridge.handle(mut b: Bridge, line: str) -> str needs { http.Client, http.
     }
 }
 
-pub fn serve(limits: sangre.net.Limits) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio } {
-    let b = Bridge { limits }
+/// Writes cookies back when a profile was requested.
+pub fn Bridge.persist(mut b: Bridge) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if b.profile.is_empty() { return }
+    let merged = if b.sessions.is_empty() { b.seed.clone() } else { sangre.cookie.Jar {} }
+    for s in b.sessions {
+        for c in s.jar.cookies {
+            merged.cookies.retain { o => !(o.name == c.name && o.domain == c.domain && o.path == c.path) }
+            merged.cookies.push(c.clone())
+        }
+    }
+    sangre.pages.save_cookies(b.profile, merged)
+    b.seed = move merged
+}
+
+pub fn bridge(limits: sangre.net.Limits, profile: str) -> Bridge needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let b = Bridge { limits, profile: sangre.text.own(profile) }
+    if !profile.is_empty() { b.seed = sangre.pages.load_cookies(profile) }
+    b
+}
+
+pub fn serve(limits: sangre.net.Limits, profile: str) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let b = bridge(limits, profile)
     let r = std.io.StdinLineReader.new(std.io.Options.bounded(1048576))
     loop {
         let next = r.next_line_bytes() ?? return 1
@@ -255,6 +280,7 @@ pub fn serve(limits: sangre.net.Limits) -> u8 needs { http.Client, http.HostLook
         let line = std.text.from_utf8_lossy(raw).trim()
         if line.is_empty() { continue }
         let out = b.handle(line)
+        b.persist()
         if !out.is_empty() {
             std.sys.Stdio.write_out("$out\n") ?? return 1
         }

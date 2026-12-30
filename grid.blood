@@ -1,0 +1,247 @@
+namespace sangre.grid
+
+@derive(Copy, Eq)
+pub enum Kind { Px, Pct, Fr, Auto }
+
+@derive(Copy)
+pub struct Track {
+    pub kind: Kind = .Auto
+    pub v: i64 = 0
+    pub min: i64 = 0
+}
+
+pub struct Area {
+    pub name: str
+    pub row: i64
+    pub col: i64
+    pub span: i64
+    pub rows: i64 = 1
+}
+
+pub struct Template {
+    pub cols: Vec<Track> = []
+    pub areas: Vec<Area> = []
+    /// Named column lines: name and line index.
+    pub lines: Vec<(str, i64)> = []
+}
+
+priv fn split(v: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let n = v.len()
+    while i < n {
+        while i < n && sangre.text.is_space(v.byte(i)) { i += 1 }
+        if i < n && v.byte(i) == '[' {
+            while i < n && v.byte(i) != ']' { i += 1 }
+            i += 1
+            continue
+        }
+        let st = i
+        let d: i64 = 0
+        while i < n && (d > 0 || !sangre.text.is_space(v.byte(i))) {
+            if v.byte(i) == '(' { d += 1 }
+            if v.byte(i) == ')' { d -= 1 }
+            i += 1
+        }
+        if i > st { out.push(sangre.text.sub(v, st, i)) }
+    }
+    out
+}
+
+priv fn one(t: str, em: i64, vw: i64) -> Track {
+    if t.ends_with("fr") {
+        let f = sangre.text.parse_float(t[0..t.len() - 2]) ?? 1.0
+        return Track { kind: .Fr, v: std.num.clamp(sangre.css.pxi(f * 100.0), 1, 100000) }
+    }
+    if t.starts_with("minmax(") && t.ends_with(")") {
+        let ps = sangre.text.split(t[7..t.len() - 1], ",")
+        if ps.len() == 2 {
+            let hi = one(ps[1].trim(), em, vw)
+            let lo = one(ps[0].trim(), em, vw)
+            if lo.kind == .Px { hi.min = lo.v }
+            return hi
+        }
+        return Track {}
+    }
+    if t.starts_with("fit-content(") && t.ends_with(")") {
+        return Track { kind: .Auto }
+    }
+    match sangre.css.length(t, em, vw) {
+        .Some(l) => match l {
+            .Px { v } => Track { kind: .Px, v },
+            .Pct { v } => Track { kind: .Pct, v },
+            .Auto => Track {},
+        },
+        .None => Track {},
+    }
+}
+
+pub fn parse_tracks(v: str, em: i64, vw: i64) -> Vec<Track> {
+    let out: Vec<Track> = []
+    let l = sangre.text.lower(v.trim())
+    if l == "none" || l == "subgrid" { return out }
+    for t in split(l) {
+        if t.starts_with("repeat(") && t.ends_with(")") {
+            let inner = t[7..t.len() - 1]
+            let .Some(c) = sangre.text.find(inner, ",") else { continue }
+            let count = inner[0..c].trim()
+            let body = split(inner[c + 1..inner.len()])
+            if body.is_empty() { continue }
+            let n = sangre.text.parse_int(count) ?? 0
+            if count == "auto-fill" || count == "auto-fit" {
+                let tr = one(body[0], em, vw)
+                let m = std.num.max(tr.min, if tr.kind == .Px { tr.v } else { 0 })
+                n = if m > 0 { std.num.clamp(vw * 3 / 4 / m, 1, 8) } else { 3 }
+            }
+            for _ in 0..std.num.clamp(n, 0, 24) {
+                for b in body {
+                    if out.len() < 24 { out.push(one(b, em, vw)) }
+                }
+            }
+        } else if out.len() < 24 {
+            out.push(one(t, em, vw))
+        }
+    }
+    out
+}
+
+pub fn parse_areas(v: str) -> Vec<Area> {
+    let out: Vec<Area> = []
+    let l = sangre.text.lower(v)
+    let i: u64 = 0
+    let row: i64 = 0
+    while i < l.len() {
+        let q = l.byte(i)
+        if q != '"' && q != '\'' {
+            i += 1
+            continue
+        }
+        let st = i + 1
+        let e = st
+        while e < l.len() && l.byte(e) != q { e += 1 }
+        let names = sangre.text.words(l[st..e])
+        let k: u64 = 0
+        while k < names.len() {
+            let m = k + 1
+            while m < names.len() && names[m] == names[k] { m += 1 }
+            let name = names[k]
+            if !name.starts_with(".") {
+                let seen = false
+                for j in 0..out.len() {
+                    if out[j].name == name {
+                        seen = true
+                        out[j].rows = row - out[j].row + 1
+                    }
+                }
+                if !seen { out.push(Area { name: name.clone(), row, col: k.to_i64(), span: (m - k).to_i64() }) }
+            }
+            k = m
+        }
+        row += 1
+        i = e + 1
+    }
+    out
+}
+
+pub fn parse_lines(v: str) -> Vec<(str, i64)> {
+    let out: Vec<(str, i64)> = []
+    let l = sangre.text.lower(v)
+    if !l.contains("[") || l.contains("repeat(") { return out }
+    let i: u64 = 0
+    let line: i64 = 0
+    let n = l.len()
+    while i < n {
+        let c = l.byte(i)
+        if sangre.text.is_space(c) { i += 1; continue }
+        if c == '[' {
+            let e = sangre.text.find_from(l, "]", i) ?? n
+            for nm in sangre.text.words(l[i + 1..e]) { out.push((nm.clone(), line)) }
+            i = e + 1
+            continue
+        }
+        let d: i64 = 0
+        while i < n && (d > 0 || (!sangre.text.is_space(l.byte(i)) && l.byte(i) != '[')) {
+            if l.byte(i) == '(' { d += 1 }
+            if l.byte(i) == ')' { d -= 1 }
+            i += 1
+        }
+        line += 1
+    }
+    out
+}
+
+/// Finds the column range named by `name-start` and `name-end` lines.
+pub fn Template.named(t: Template, name: str) -> Option<(i64, i64)> {
+    let a: i64 = -1
+    let b: i64 = -1
+    let sa = "$name-start"
+    let sb = "$name-end"
+    for ln in t.lines {
+        if ln.0 == sa { a = ln.1 }
+        if ln.0 == sb { b = ln.1 }
+    }
+    if a >= 0 && b > a { .Some((a, b - a)) } else { .None }
+}
+
+pub fn Template.columns(t: Template) -> i64 {
+    let n = t.cols.len().to_i64()
+    for a in t.areas { n = std.num.max(n, a.col + a.span) }
+    std.num.max(n, 1)
+}
+
+/// Resolves column widths. auto_w holds the natural width wanted by each column.
+pub fn Template.widths(t: Template, w: i64, gap: i64, auto_w: Vec<i64>) -> Vec<i64> {
+    let n = t.columns()
+    let out: Vec<i64> = Vec.filled(n.to_u64(), 0)
+    let room = std.num.max(w - gap * (n - 1), n)
+    let fixed: i64 = 0
+    let fr: i64 = 0
+    let autos: i64 = 0
+    let auto_sum: i64 = 0
+    for k in 0..n.to_u64() {
+        let tr = if k < t.cols.len() { t.cols[k] } else { Track { kind: .Fr, v: 100 } }
+        match tr.kind {
+            .Px => { out[k] = tr.v; fixed += tr.v },
+            .Pct => { out[k] = w * tr.v / 100; fixed += out[k] },
+            .Fr => { fr += tr.v },
+            .Auto => {
+                out[k] = std.num.max(if k < auto_w.len() { auto_w[k] } else { 0 }, tr.min)
+                autos += 1
+                auto_sum += out[k]
+            },
+        }
+    }
+    let left = std.num.max(room - fixed, 0)
+    if fr > 0 {
+        let cap = left / 2
+        if auto_sum > cap && auto_sum > 0 {
+            for k in 0..n.to_u64() {
+                if k < t.cols.len() && t.cols[k].kind == .Auto { out[k] = out[k] * cap / auto_sum }
+            }
+            auto_sum = cap
+        }
+        let flex = left - auto_sum
+        for k in 0..n.to_u64() {
+            let tr = if k < t.cols.len() { t.cols[k] } else { Track { kind: .Fr, v: 100 } }
+            if tr.kind == .Fr { out[k] = std.num.max(flex * tr.v / fr, std.num.min(tr.min, flex)) }
+        }
+    } else if autos > 0 {
+        if auto_sum < left {
+            let extra = (left - auto_sum) / autos
+            for k in 0..n.to_u64() {
+                if k < t.cols.len() && t.cols[k].kind == .Auto { out[k] += extra }
+            }
+        } else if auto_sum > 0 {
+            for k in 0..n.to_u64() {
+                if k < t.cols.len() && t.cols[k].kind == .Auto { out[k] = out[k] * left / auto_sum }
+            }
+        }
+    }
+    let total: i64 = 0
+    for v in out { total += v }
+    if total > room && total > 0 {
+        for k in 0..out.len() { out[k] = out[k] * room / total }
+    }
+    for k in 0..out.len() { out[k] = std.num.max(out[k], 1) }
+    out
+}

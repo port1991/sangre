@@ -1,13 +1,19 @@
 namespace sangre.style
 
 @derive(Copy, Eq)
-pub enum Display { None, Block, Inline, InlineBlock, Flex, ListItem, Table, Row, Cell }
+pub enum Display { None, Block, Inline, InlineBlock, Flex, Grid, ListItem, Table, Row, Cell }
 
 @derive(Copy, Eq)
 pub enum Align { Left, Center, Right }
 
 @derive(Copy, Eq)
-pub enum Justify { Start, Center, End, Between }
+pub enum Justify { Start, Center, End, Between, Around, Evenly }
+
+@derive(Copy, Eq)
+pub enum Cross { Auto, Stretch, Start, Center, End }
+
+@derive(Copy, Eq)
+pub enum Pos { Static, Relative, Absolute, Fixed }
 
 @derive(Copy)
 pub struct Style {
@@ -57,6 +63,32 @@ pub struct Style {
     pub absolute: bool = false
     pub float_left: bool = false
     pub clear: bool = false
+    pub pos: Pos = .Static
+    pub top: sangre.css.Len = .Auto
+    pub right: sangre.css.Len = .Auto
+    pub bottom: sangre.css.Len = .Auto
+    pub left: sangre.css.Len = .Auto
+    pub z: i64 = 0
+    pub shrink: i64 = 1
+    pub basis: sangre.css.Len = .Auto
+    pub reverse: bool = false
+    pub items: Cross = .Stretch
+    pub self_align: Cross = .Auto
+    pub order: i64 = 0
+    pub row_gap: i64 = 0
+    pub max_height: sangre.css.Len = .Auto
+    pub grid_id: u64 = 0
+    pub area_id: u64 = 0
+    pub span: i64 = 1
+    pub col_start: i64 = 0
+    pub web: u64 = 0
+    pub img: u64 = 0
+    pub img_w: i64 = 0
+    pub img_h: i64 = 0
+    pub overflow_hidden: bool = false
+    pub masked: bool = false
+    pub contents: bool = false
+    pub sticky: bool = false
 }
 
 pub const UA: str = """
@@ -138,6 +170,7 @@ priv fn inherit(p: Style) -> Style {
         upper: p.upper,
         lower: p.lower,
         bullets: p.bullets,
+        web: p.web,
     }
 }
 
@@ -272,6 +305,23 @@ priv fn set_border(mut s: Style, v: str, vw: i64) {
     if styled { s.border = if w > 12 { 12 } else { w } }
 }
 
+priv fn cross(l: str) -> Cross {
+    match l {
+        "center" => .Center,
+        "flex-start" | "start" | "self-start" | "baseline" => .Start,
+        "flex-end" | "end" | "self-end" => .End,
+        _ => .Stretch,
+    }
+}
+
+priv fn factor(v: str, d: i64) -> i64 {
+    if sangre.text.parse_float(v) is .Some(f) {
+        if f <= 0.0 { return 0 }
+        return std.num.clamp(sangre.css.pxi(f), 1, 100)
+    }
+    d
+}
+
 priv fn apply(mut s: Style, prop: str, v: str, parent: Style, vw: i64) {
     let l = sangre.text.lower(v)
     if l == "inherit" || l == "unset" || l == "revert" || l == "initial" || l == "revert-layer" {
@@ -280,6 +330,11 @@ priv fn apply(mut s: Style, prop: str, v: str, parent: Style, vw: i64) {
             "background-color" | "background" => { s.bg = if l == "inherit" { parent.bg } else { .None } },
             "display" => { if l == "inherit" { s.display = parent.display } },
             "font-size" => { s.size = parent.size },
+            "box-sizing" => { s.border_box = l == "inherit" && parent.border_box },
+            "position" => { s.pos = if l == "inherit" { parent.pos } else { .Static } },
+            "width" => { s.width = if l == "inherit" { parent.width } else { .Auto } },
+            "height" => { s.height = if l == "inherit" { parent.height } else { .Auto } },
+            "max-width" => { s.max_width = if l == "inherit" { parent.max_width } else { .Auto } },
             _ => {},
         }
         return
@@ -293,7 +348,7 @@ priv fn apply(mut s: Style, prop: str, v: str, parent: Style, vw: i64) {
                 "inline" => .Inline,
                 "inline-block" => .InlineBlock,
                 "flex" | "inline-flex" => .Flex,
-                "grid" | "inline-grid" => .Block,
+                "grid" | "inline-grid" => .Grid,
                 "list-item" => .ListItem,
                 "table" | "inline-table" => .Table,
                 "table-row" => .Row,
@@ -301,31 +356,33 @@ priv fn apply(mut s: Style, prop: str, v: str, parent: Style, vw: i64) {
                 _ => s.display,
             }
             s.grid = l == "grid" || l == "inline-grid"
+            s.contents = l == "contents"
         },
-        "grid-template-columns" | "grid-template" => {
-            let cols = if prop == "grid-template" {
-                match sangre.text.rfind(l, "/") { .Some(i) => sangre.text.sub(l, i + 1, l.len()), .None => "" }
-            } else {
-                l.clone()
+        "position" => {
+            s.pos = match l {
+                "relative" | "sticky" | "-webkit-sticky" => .Relative,
+                "absolute" => .Absolute,
+                "fixed" => .Fixed,
+                _ => .Static,
             }
-            if cols.starts_with("repeat(") {
-                let inner = cols[7..cols.len()]
-                let first = sangre.text.sub(inner, 0, sangre.text.find(inner, ",") ?? 0)
-                let n = sangre.text.parse_int(first) ?? 3
-                s.grid_cols = if n > 1 && n <= 8 { n } else { 1 }
-            } else if !cols.is_empty() {
-                let ts = tokens(cols)
-                let n = ts.len().to_i64()
-                s.grid_cols = if n > 1 && n <= 8 { n } else { 1 }
-                s.grid_first = 0
-                if n == 2 {
-                    if sangre.css.length(ts[0], em, vw) is .Some(x) {
-                        if x is .Px { v: px } { s.grid_first = px }
-                    }
-                }
+            s.absolute = s.pos == .Absolute || s.pos == .Fixed
+            s.sticky = l.contains("sticky")
+        },
+        "top" | "inset-block-start" => { s.top = sangre.css.length(l, em, vw) ?? .Auto },
+        "right" | "inset-inline-end" => { s.right = sangre.css.length(l, em, vw) ?? .Auto },
+        "bottom" | "inset-block-end" => { s.bottom = sangre.css.length(l, em, vw) ?? .Auto },
+        "left" | "inset-inline-start" => { s.left = sangre.css.length(l, em, vw) ?? .Auto },
+        "inset" => {
+            let f = four(l)
+            if f.len() == 4 {
+                s.top = sangre.css.length(f[0], em, vw) ?? .Auto
+                s.right = sangre.css.length(f[1], em, vw) ?? .Auto
+                s.bottom = sangre.css.length(f[2], em, vw) ?? .Auto
+                s.left = sangre.css.length(f[3], em, vw) ?? .Auto
             }
         },
-        "position" => { s.absolute = l == "absolute" || l == "fixed" },
+        "z-index" => { s.z = std.num.clamp(sangre.text.parse_int(l) ?? 0, -100000, 100000) },
+        "overflow" | "overflow-x" | "overflow-y" => { s.overflow_hidden = l.contains("hidden") || l.contains("clip") },
         "clear" => { s.clear = l != "none" },
         "color" => {
             if l == "currentcolor" {
@@ -460,6 +517,7 @@ priv fn apply(mut s: Style, prop: str, v: str, parent: Style, vw: i64) {
         "min-width" | "min-inline-size" => { s.min_width = sangre.css.length(l, em, vw) ?? .Auto },
         "height" | "block-size" => { s.height = sangre.css.length(l, em, vw) ?? .Auto },
         "min-height" | "min-block-size" => { s.min_height = sangre.css.length(l, em, vw) ?? .Auto },
+        "max-height" | "max-block-size" => { s.max_height = sangre.css.length(l, em, vw) ?? .Auto },
         "box-sizing" => { s.border_box = l == "border-box" },
         "border" => set_border(mut s, l, vw),
         "border-top" | "border-bottom" | "border-left" | "border-right" => {
@@ -474,32 +532,94 @@ priv fn apply(mut s: Style, prop: str, v: str, parent: Style, vw: i64) {
                 s.border = 1
             }
         },
-        "flex-direction" => { s.column = l.starts_with("column") },
+        "flex-direction" => {
+            s.column = l.starts_with("column")
+            s.reverse = l.ends_with("reverse")
+        },
         "flex-wrap" => { s.wrap = l.starts_with("wrap") },
         "flex-flow" => {
             s.column = l.contains("column")
+            s.reverse = l.contains("row-reverse") || l.contains("column-reverse")
             s.wrap = l.contains("wrap") && !l.contains("nowrap")
         },
         "justify-content" => {
             s.justify = match l {
                 "center" => .Center,
                 "flex-end" | "end" | "right" => .End,
-                "space-between" | "space-around" | "space-evenly" => .Between,
+                "space-between" => .Between,
+                "space-around" => .Around,
+                "space-evenly" => .Evenly,
                 _ => .Start,
             }
         },
-        "align-items" => { s.center_items = l == "center" },
-        "gap" | "column-gap" | "grid-gap" => {
-            let t = tokens(l)
-            if !t.is_empty() { s.gap = std.num.clamp(px(t[t.len() - 1], em, vw) ?? 0, 0, 200) }
+        "align-items" => {
+            s.items = cross(l)
+            s.center_items = l == "center"
         },
-        "flex" | "flex-grow" => {
+        "align-self" => { s.self_align = if l == "auto" { .Auto } else { cross(l) } },
+        "place-items" => {
+            let t = tokens(l)
+            if !t.is_empty() { s.items = cross(t[0]) }
+        },
+        "order" => { s.order = std.num.clamp(sangre.text.parse_int(l) ?? 0, -1000, 1000) },
+        "gap" | "grid-gap" => {
             let t = tokens(l)
             if !t.is_empty() {
-                if sangre.text.parse_float(t[0]) is .Some(f) { s.grow = std.num.clamp(sangre.css.pxi(f), 0, 100) }
-                if t[0] == "auto" { s.grow = 1 }
+                s.row_gap = std.num.clamp(px(t[0], em, vw) ?? 0, 0, 200)
+                s.gap = std.num.clamp(px(t[t.len() - 1], em, vw) ?? 0, 0, 200)
             }
         },
+        "column-gap" | "grid-column-gap" => { s.gap = std.num.clamp(px(l, em, vw) ?? 0, 0, 200) },
+        "row-gap" | "grid-row-gap" => { s.row_gap = std.num.clamp(px(l, em, vw) ?? 0, 0, 200) },
+        "flex-grow" => { s.grow = factor(l, s.grow) },
+        "flex-shrink" => { s.shrink = factor(l, s.shrink) },
+        "flex-basis" => { s.basis = sangre.css.length(l, em, vw) ?? .Auto },
+        "flex" => {
+            if l == "none" {
+                s.grow = 0
+                s.shrink = 0
+                s.basis = .Auto
+            } else if l == "auto" {
+                s.grow = 1
+                s.shrink = 1
+                s.basis = .Auto
+            } else {
+                let t = tokens(l)
+                let nums: u64 = 0
+                let basis: sangre.css.Len = .Auto
+                s.grow = 1
+                s.shrink = 1
+                for x in t {
+                    if sangre.text.parse_float(x) is .Some(_) {
+                        if nums == 0 { s.grow = factor(x, 1) } else { s.shrink = factor(x, 1) }
+                        nums += 1
+                    } else if x != "auto" {
+                        basis = sangre.css.length(x, em, vw) ?? .Auto
+                    }
+                }
+                s.basis = if nums > 0 && basis == .Auto && !l.contains("auto") { .Px { v: 0 } } else { basis }
+            }
+        },
+        "grid-column" => {
+            let ps = sangre.text.split(l, "/")
+            s.span = 1
+            s.col_start = 0
+            let a = ps[0].trim()
+            if a.starts_with("span") {
+                s.span = std.num.clamp(sangre.text.parse_int(a[4..a.len()].trim()) ?? 1, 1, 24)
+            } else if sangre.text.parse_int(a) is .Some(n) {
+                if n > 0 { s.col_start = std.num.min(n, 24) }
+                if ps.len() > 1 {
+                    let b = ps[1].trim()
+                    if b.starts_with("span") {
+                        s.span = std.num.clamp(sangre.text.parse_int(b[4..b.len()].trim()) ?? 1, 1, 24)
+                    } else if sangre.text.parse_int(b) is .Some(m) {
+                        if m > n { s.span = std.num.clamp(m - n, 1, 24) } else if m == -1 && n == 1 { s.span = 24 }
+                    }
+                }
+            }
+        },
+        "mask" | "mask-image" | "-webkit-mask" | "-webkit-mask-image" => { s.masked = l != "none" },
         "visibility" => { s.hidden = l == "hidden" || l == "collapse" },
         "opacity" => {
             if sangre.text.parse_float(l) is .Some(f) {
@@ -586,10 +706,74 @@ priv fn collect_rules(d: sangre.html.Doc, id: u64, sh: sangre.css.Sheet, ix: Ind
 
 pub struct Styled {
     pub styles: Vec<Style>
+    /// Grid templates, referenced by grid_id - 1.
+    pub grids: Vec<sangre.grid.Template> = []
+    /// Grid area names, referenced by area_id - 1.
+    pub areas: Vec<str> = []
+}
+
+priv fn family_face(v: str, fams: Vec<str>) -> u64 {
+    if fams.is_empty() { return 0 }
+    for part in sangre.text.split(v, ",") {
+        let n = sangre.text.lower(part.trim()).replace("\"", "").replace("'", "")
+        for k in 0..fams.len() {
+            if fams[k] == n { return k + 3 }
+        }
+    }
+    0
+}
+
+priv fn extra(mut s: Style, prop: str, v: str, vw: i64, mut grids: Vec<sangre.grid.Template>, mut areas: Vec<str>, fams: Vec<str>) {
+    match prop {
+        "grid-template-columns" | "grid-template-areas" | "grid-template" => {
+            let t = if s.grid_id > 0 { grids[s.grid_id - 1].clone() } else { sangre.grid.Template {} }
+            if prop == "grid-template-columns" {
+                t.cols = sangre.grid.parse_tracks(v, s.size, vw)
+                t.lines = sangre.grid.parse_lines(v)
+            } else if prop == "grid-template-areas" {
+                t.areas = sangre.grid.parse_areas(v)
+            } else {
+                if sangre.text.rfind(v, "/") is .Some(i) {
+                    t.cols = sangre.grid.parse_tracks(v[i + 1..v.len()], s.size, vw)
+                    t.areas = sangre.grid.parse_areas(v[0..i])
+                }
+            }
+            grids.push(move t)
+            s.grid_id = grids.len()
+        },
+        "grid-area" => {
+            let l = sangre.text.lower(v)
+            let ps = sangre.text.split(l, "/")
+            if ps.len() == 1 && (sangre.text.parse_int(l) is .None) {
+                areas.push(sangre.text.own(l.trim()))
+                s.area_id = areas.len()
+            } else if ps.len() >= 2 {
+                let col = if ps.len() >= 4 { "${ps[1]}/${ps[3]}" } else { ps[1].clone() }
+                let copy = s
+                apply(mut s, "grid-column", col, copy, vw)
+            }
+        },
+        "font-family" => { s.web = family_face(v, fams) },
+        "font" => {
+            if !fams.is_empty() {
+                let l = sangre.text.lower(v).replace("\"", "").replace("'", "")
+                s.web = 0
+                for k in 0..fams.len() {
+                    if l.contains(fams[k]) {
+                        s.web = k + 3
+                        break
+                    }
+                }
+            }
+        },
+        _ => {},
+    }
 }
 
 /// Computes a style for every DOM node.
-pub fn compute(d: sangre.html.Doc, author: sangre.css.Sheet) -> Styled {
+pub fn compute(d: sangre.html.Doc, author: sangre.css.Sheet, fams: Vec<str>) -> Styled {
+    let grids: Vec<sangre.grid.Template> = []
+    let areas: Vec<str> = []
     let vw = author.viewport
     let ua = sangre.css.Sheet { viewport: vw }
     ua.add(UA)
@@ -654,25 +838,37 @@ pub fn compute(d: sangre.html.Doc, author: sangre.css.Sheet) -> Styled {
                         if is_size(dc.prop) != want_size { continue }
                         if !known(dc.prop) { continue }
                         let v = expand_vars(dc.value, vars, 0)
-                        if !v.is_empty() { apply(mut s, dc.prop, v, parent, vw) }
+                        if !v.is_empty() {
+                            apply(mut s, dc.prop, v, parent, vw)
+                            extra(mut s, dc.prop, v, vw, mut grids, mut areas, fams)
+                        }
                     }
                 }
                 for dc in inline_decls {
                     if dc.important != (imp == 1) || dc.prop.starts_with("--") { continue }
                     if is_size(dc.prop) != want_size { continue }
                     let v = expand_vars(dc.value, vars, 0)
-                    if !v.is_empty() { apply(mut s, dc.prop, v, parent, vw) }
+                    if !v.is_empty() {
+                        apply(mut s, dc.prop, v, parent, vw)
+                        extra(mut s, dc.prop, v, vw, mut grids, mut areas, fams)
+                    }
                 }
             }
         }
-        if s.grid && s.display == .Block && s.grid_cols > 2 { s.display = .Flex } else { s.grid_cols = 0 }
-
-        if s.absolute && s.hidden { s.display = .None }
-        if s.height == (.Px { v: 0 }) && s.hidden { s.display = .None }
-        if s.absolute && s.width == (.Px { v: 1 }) { s.display = .None }
+        if s.display == .Grid && s.grid_id == 0 { s.display = .Block }
+        // Masks are not drawn, so a masked fill would show as a solid block.
+        if s.masked { s.bg = .None }
+        if s.absolute {
+            if s.hidden || s.width == (.Px { v: 1 }) || s.height == (.Px { v: 1 }) || s.width == (.Px { v: 0 }) || s.height == (.Px { v: 0 }) { s.display = .None }
+            if s.left is .Px { v } { if v <= -900 { s.display = .None } }
+            if s.top is .Px { v } { if v <= -900 { s.display = .None } }
+            if s.display == .Inline || s.display == .InlineBlock { s.display = .Block }
+        }
+        if s.height == (.Px { v: 0 }) && (s.hidden || s.overflow_hidden) { s.display = .None }
+        if s.max_height == (.Px { v: 0 }) && s.overflow_hidden { s.display = .None }
         styles.push(s)
     }
-    Styled { styles: move styles }
+    Styled { styles: move styles, grids: move grids, areas: move areas }
 }
 
 priv fn is_size(p: str) -> bool { p == "font-size" || p == "font" }
@@ -683,20 +879,23 @@ priv fn known(p: str) -> bool {
     match b {
         'd' => p == "display",
         'c' => p == "color" || p == "clear" || p == "column-gap" || p == "clip" || p == "clip-path",
-        'b' => p.starts_with("background") || p.starts_with("border") || p == "box-sizing" || p == "block-size",
+        'b' => p.starts_with("background") || p.starts_with("border") || p == "box-sizing" || p == "block-size" || p == "bottom",
         'f' => p.starts_with("font") || p.starts_with("flex") || p == "float",
-        'l' => p == "line-height" || p.starts_with("list-style"),
-        't' => p.starts_with("text-"),
+        'l' => p == "line-height" || p.starts_with("list-style") || p == "left",
+        't' => p.starts_with("text-") || p == "top",
         'w' => p == "width" || p == "white-space",
-        'm' => p.starts_with("margin") || p.starts_with("max-") || p.starts_with("min-"),
-        'p' => p.starts_with("padding") || p == "position",
+        'm' => p.starts_with("margin") || p.starts_with("max-") || p.starts_with("min-") || p == "mask" || p == "mask-image",
+        '-' => p == "-webkit-mask" || p == "-webkit-mask-image",
+        'p' => p.starts_with("padding") || p == "position" || p == "place-items",
         'h' => p == "height",
-        'i' => p == "inline-size",
+        'i' => p == "inline-size" || p.starts_with("inset"),
         'j' => p == "justify-content",
-        'a' => p == "align-items",
+        'a' => p == "align-items" || p == "align-self",
         'g' => p == "gap" || p.starts_with("grid-"),
         'v' => p == "visibility",
-        'o' => p == "opacity",
+        'o' => p == "opacity" || p == "order" || p.starts_with("overflow"),
+        'r' => p == "right" || p == "row-gap",
+        'z' => p == "z-index",
         _ => false,
     }
 }

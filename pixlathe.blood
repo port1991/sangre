@@ -1,0 +1,50 @@
+// Vendored from pixlathe (https://github.com/port1991/pixlathe), MIT licensed.
+namespace sangre.pixlathe
+
+/// Size that fits inside max while keeping the aspect ratio (never upscales unless upscale).
+pub fn fit_size(sw: u32, sh: u32, max: u64, upscale: bool) -> (u32, u32) {
+    let longest = if sw > sh { sw.to_u64() } else { sh.to_u64() }
+    if longest <= max && !upscale { return (sw, sh) }
+    let w = (sw.to_u64() * max + longest / 2) / longest
+    let h = (sh.to_u64() * max + longest / 2) / longest
+    (if w == 0 { 1u32 } else { w.to_u32() }, if h == 0 { 1u32 } else { h.to_u32() })
+}
+
+/// Output size for a resize request. A zero width or height keeps the aspect ratio.
+pub fn target_size(sw: u32, sh: u32, w: u64, h: u64) -> (u32, u32) {
+    if sw == 0 || sh == 0 || (w == 0 && h == 0) { return (sw, sh) }
+    let tw = if w == 0 { (h * sw.to_u64() + sh.to_u64() / 2) / sh.to_u64() } else { w }
+    let th = if h == 0 { (w * sh.to_u64() + sw.to_u64() / 2) / sw.to_u64() } else { h }
+    (std.num.clamp(tw, 1, 65535).to_u32(), std.num.clamp(th, 1, 65535).to_u32())
+}
+
+/// True when any pixel is not fully opaque.
+pub fn has_alpha(src: image.Image) -> bool {
+    let i = 3
+    while i < src.pixels.len() {
+        if src.pixels[i] != 255 { return true }
+        i += 4
+    }
+    false
+}
+
+pub fn format_name(f: image.Format) -> str {
+    match f {
+        .Png => "png",
+        .Jpeg => "jpeg",
+        .Gif => "gif",
+        .Webp => "webp",
+        .Bmp => "bmp",
+        .Qoi => "qoi",
+        .Ppm => "ppm",
+        .Tga => "tga",
+        .Tiff => "tiff",
+    }
+}
+
+/// Resizes to fit inside max pixels on the longest side.
+pub fn fit(move src: image.Image, max: u64) -> image.Image {
+    let (tw, th) = fit_size(src.w, src.h, max, false)
+    if tw == src.w && th == src.h { return src }
+    image.resample(src, tw, th, .Bilinear) ?? move src
+}

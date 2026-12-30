@@ -24,6 +24,11 @@ priv fn site() -> http.ClientStubConfig {
     ] }
 }
 
+priv fn get(url: str, m: str, b: str, lim: sangre.net.Limits) -> sangre.net.Fetched needs { http.Client, http.HostLookup, std.sys.Clock } fails { sangre.net.Error } {
+    let jar = sangre.cookie.Jar {}
+    sangre.net.fetch_with(url, m, b, lim, mut jar, sangre.net.Opts {})?
+}
+
 priv const HOST: str = "https://93.184.215.14"
 
 test "network policy" {
@@ -43,12 +48,12 @@ test "network policy" {
 test "redirects are followed and capped" {
     provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
         let lim = sangre.net.Limits { max_redirects: 3 }
-        let r = sangre.net.fetch("$HOST/old", "GET", "", lim)?
+        let r = get("$HOST/old", "GET", "", lim)?
         assert r.url == "$HOST/about"
-        assert (try sangre.net.fetch("$HOST/loop", "GET", "", lim)) is .Err(_)
-        assert (try sangre.net.fetch("$HOST/evil", "GET", "", lim)) is .Err(_)
+        assert (try get("$HOST/loop", "GET", "", lim)) is .Err(_)
+        assert (try get("$HOST/evil", "GET", "", lim)) is .Err(_)
         let small = sangre.net.Limits { max_bytes: 10 }
-        assert (try sangre.net.fetch("$HOST/", "GET", "", small)) is .Err(_)
+        assert (try get("$HOST/", "GET", "", small)) is .Err(_)
     }
 }
 

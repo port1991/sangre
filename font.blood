@@ -2,22 +2,21 @@ namespace sangre.font
 
 @derive(Copy)
 pub struct Glyph {
-    pub adv: i64
-    pub x: i64
-    pub y: i64
-    pub w: i64
-    pub h: i64
-    pub off: u64
+    pub adv: i64 = 0
+    pub x: i64 = 0
+    pub y: i64 = 0
+    pub w: i64 = 0
+    pub h: i64 = 0
+    pub off: u64 = 0
 }
 
 pub struct Fonts {
-    pub sizes: Vec<i64>
-    pub index: Map<u32, u64>
-    pub ascii: Vec<u64>
-    pub count: u64
-    pub ascent: Vec<i64>
-    pub glyphs: Vec<Glyph>
-    pub bits: Vec<u8>
+    pub faces: Vec<sangre.ttf.Face>
+    pub names: Vec<str>
+    pub bold: Vec<bool>
+    /// Advance in font units for ASCII, per face.
+    pub ascii: Vec<i64>
+    pub generation: u64 = 0
 }
 
 pub fn unpack(b64: str) -> Vec<u8> {
@@ -25,86 +24,111 @@ pub fn unpack(b64: str) -> Vec<u8> {
     std.compress.gzip.decompress(raw, 16 * 1024 * 1024) ?? []
 }
 
-priv fn u16at(b: Vec<u8>, i: u64) -> u64 { b[i].to_u64() | (b[i + 1].to_u64() << 8) }
-priv fn u32at(b: Vec<u8>, i: u64) -> u32 { (u16at(b, i) | (u16at(b, i + 2) << 16)).to_u32() }
-priv fn i8at(v: u8) -> i64 { if v > 127 { v.to_i64() - 256 } else { v.to_i64() } }
-
-pub fn load() -> Fonts {
-    let b = unpack(sangre.data.FONT)
-    let faces = u16at(b, 0)
-    let ns = u16at(b, 2)
-    let nc = u16at(b, 4)
-    let at: u64 = 6
-    let sizes: Vec<i64> = []
-    for _ in 0..ns {
-        sizes.push(u16at(b, at).to_i64())
-        at += 2
-    }
-    let index: Map<u32, u64> = Map.new()
-    let ascii: Vec<u64> = Vec.filled(256, 0)
-    for k in 0..nc {
-        let c = u32at(b, at)
-        index.insert(c, k)
-        if c < 256 { ascii[c.to_u64()] = k + 1 }
-        at += 4
-    }
-    let ascent: Vec<i64> = []
-    let glyphs: Vec<Glyph> = Vec.with_capacity(faces * ns * nc)
-    for _ in 0..faces * ns {
-        ascent.push(u16at(b, at).to_i64())
-        at += 4
-        for _ in 0..nc {
-            let g = Glyph { adv: b[at].to_i64(), x: i8at(b[at + 1]), y: i8at(b[at + 2]), w: b[at + 3].to_i64(), h: b[at + 4].to_i64(), off: at + 5 }
-            glyphs.push(g)
-            at += 5 + (g.w * g.h).to_u64()
-        }
-    }
-    Fonts { sizes: move sizes, index: move index, ascii: move ascii, count: nc, ascent: move ascent, glyphs: move glyphs, bits: move b }
+priv fn builtin(b64: str) -> sangre.ttf.Face {
+    sangre.ttf.parse(unpack(b64)) ?? sangre.ttf.Face { data: [] }
 }
 
-pub fn face_of(s: sangre.style.Style) -> u64 {
+pub fn load() -> Fonts {
+    let f = Fonts { faces: [], names: [], bold: [], ascii: [] }
+    f.push(builtin(sangre.data.SANS), "dejavu sans", false)
+    f.push(builtin(sangre.data.BOLD), "dejavu sans", true)
+    f.push(builtin(sangre.data.MONO), "dejavu sans mono", false)
+    f
+}
+
+priv fn Fonts.push(mut f: Fonts, move face: sangre.ttf.Face, name: str, bold: bool) {
+    for c in 0..128 {
+        let gi = face.index(c.to_u32())
+        f.ascii.push(if gi == 0 { -1 } else { face.advance(gi) })
+    }
+    f.faces.push(move face)
+    f.names.push(sangre.text.lower(name))
+    f.bold.push(bold)
+}
+
+/// Adds a web font. Returns its face index.
+pub fn Fonts.add(mut f: Fonts, move face: sangre.ttf.Face, name: str, bold: bool) -> u64 {
+    f.push(move face, name, bold)
+    f.generation += 1
+    f.faces.len() - 1
+}
+
+/// Drops every web font.
+pub fn Fonts.reset(mut f: Fonts) {
+    if f.faces.len() > 3 {
+        f.faces.truncate(3)
+        f.names.truncate(3)
+        f.bold.truncate(3)
+        f.ascii.truncate(384)
+        f.generation += 1
+    }
+}
+
+pub fn Fonts.find(f: Fonts, name: str) -> u64 {
+    for k in 3..f.names.len() {
+        if f.names[k] == name { return k }
+    }
+    0
+}
+
+pub fn face_of(f: Fonts, s: sangre.style.Style) -> u64 {
+    if s.web > 0 && s.web < f.faces.len() {
+        let want = f.names[s.web]
+        let pick = s.web
+        for k in 3..f.faces.len() {
+            if f.names[k] == want && f.bold[k] == s.bold { pick = k }
+        }
+        return pick
+    }
     if s.mono { 2 } else if s.bold { 1 } else { 0 }
 }
 
-/// Returns the atlas slot for a face and pixel size.
+/// A slot names a face and a pixel size.
 pub fn Fonts.slot(f: Fonts, face: u64, size: i64) -> u64 {
-    let best: u64 = 0
-    let bd: i64 = 1000
-    for i in 0..f.sizes.len() {
-        let d = f.sizes[i] - size
-        let ad = if d < 0 { -d } else { d }
-        if ad < bd {
-            bd = ad
-            best = i
-        }
-    }
-    face * f.sizes.len() + best
+    let fc = if face < f.faces.len() { face } else { 0 }
+    fc * 128 + std.num.clamp(size, 4, 120).to_u64()
 }
+
+pub fn slot_size(slot: u64) -> i64 { (slot % 128).to_i64() }
 
 priv fn fallback(c: u32) -> u32 {
     match c {
-        0x2002 | 0x2003 | 0x2009 | 0x200A | 0x202F | 0x2007 => 32,
+        0x2002 | 0x2003 | 0x2009 | 0x200A | 0x202F | 0x2007 | 0xA0 => 32,
         0x2010 | 0x2011 => 45,
-        0x201A => 44,
-        0x201E => 34,
-        0x2032 => 39,
-        _ => 63,
+        _ => c,
     }
 }
 
-pub fn Fonts.glyph(f: Fonts, slot: u64, c: u32) -> Glyph {
-    let base = slot * f.count
-    if c < 256 {
-        let k = f.ascii[c.to_u64()]
-        if k > 0 { return f.glyphs[base + k - 1] }
-        return f.glyphs[base]
+/// Resolves a code point to (face, glyph), falling back to the bundled font.
+pub fn Fonts.resolve(f: Fonts, slot: u64, c: u32) -> (u64, u64) {
+    let face = slot / 128
+    let gi = f.faces[face].index(c)
+    if gi != 0 { return (face, gi) }
+    let base: u64 = if f.bold[face] { 1 } else { 0 }
+    if base != face {
+        let g2 = f.faces[base].index(c)
+        if g2 != 0 { return (base, g2) }
     }
-    if f.index.lookup(c) is .Some(k) { return f.glyphs[base + k] }
-    f.glyphs[base + f.ascii[fallback(c).to_u64()] - 1]
+    let alt = fallback(c)
+    if alt != c { return (base, f.faces[base].index(alt)) }
+    (base, 0)
+}
+
+priv fn scale(v: i64, size: i64, units: i64) -> i64 { (v * size + units / 2) / units }
+
+pub fn Fonts.adv(f: Fonts, slot: u64, c: u32) -> i64 {
+    let face = slot / 128
+    let size = slot_size(slot)
+    if c < 128 {
+        let a = f.ascii[face * 128 + c.to_u64()]
+        if a >= 0 { return scale(a, size, f.faces[face].units) }
+    }
+    let (fc, gi) = f.resolve(slot, c)
+    scale(f.faces[fc].advance(gi), size, f.faces[fc].units)
 }
 
 pub fn invisible(c: u32) -> bool {
-    c == 0xAD || c == 0x200B || c == 0x200C || c == 0x200D || c == 0xFEFF || c == 0x200E || c == 0x200F || c == 0x2060 || (c >= 0x300 && c < 0x370) || c == 0xFE0F
+    c == 0xAD || c == 0x200B || c == 0x200C || c == 0x200D || c == 0xFEFF || c == 0x200E || c == 0x200F || c == 0x2060 || (c >= 0x300 && c < 0x370) || c == 0xFE0F || c == 0xFE0E || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069)
 }
 
 pub fn Fonts.width(f: Fonts, slot: u64, s: str) -> i64 {
@@ -115,10 +139,37 @@ pub fn Fonts.width(f: Fonts, slot: u64, s: str) -> i64 {
         let (c, l) = sangre.text.scalar_at(s, i)
         i += l
         if c == 9 {
-            w += f.glyph(slot, 32).adv * 4
+            w += f.adv(slot, 32) * 4
         } else if c >= 32 && !invisible(c) {
-            w += f.glyph(slot, c).adv
+            w += f.adv(slot, c)
         }
     }
     w
+}
+
+/// Cache of rasterized glyphs.
+pub struct Cache {
+    pub map: Map<u64, Glyph>
+    pub bits: Vec<u8> = []
+    pub generation: u64 = 0
+}
+
+pub fn Cache.new() -> Cache { Cache { map: Map.new() } }
+
+pub const CACHE_CAP: u64 = 8388608
+
+pub fn Cache.get(mut k: Cache, f: Fonts, slot: u64, c: u32) -> Glyph {
+    if k.generation != f.generation || k.bits.len() > CACHE_CAP {
+        k.map = Map.new()
+        k.bits = []
+        k.generation = f.generation
+    }
+    let key = (slot << 32) | c.to_u64()
+    if k.map.lookup(key) is .Some(g) { return g }
+    let (fc, gi) = f.resolve(slot, c)
+    let bm = f.faces[fc].raster(gi, slot_size(slot))
+    let g = Glyph { adv: f.adv(slot, c), x: bm.x, y: bm.y, w: bm.w, h: bm.h, off: k.bits.len() }
+    k.bits.append_move(move bm.bits)
+    k.map.insert(key, g)
+    g
 }

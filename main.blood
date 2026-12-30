@@ -1,7 +1,7 @@
 namespace sangre
 
 pub const USAGE: str = """
-Sangre 0.1 - a lightweight web browser built with Blood, by zatoshi.dev
+Sangre 0.2 - a lightweight web browser built with Blood, by zatoshi.dev
 
 usage:
   sangre [URL]                     open the browser window
@@ -13,6 +13,7 @@ usage:
   sangre layout URL                fetch, style and lay out a page; print timings
   sangre agent                     interactive agent session on stdin
   sangre mcp                       MCP server on stdio
+  sangre bench URLS                measure a list of URLs and print JSON
 
 options:
   --timeout MS       per-request timeout (default 15000)
@@ -22,6 +23,12 @@ options:
   --reader           reader mode for text and screenshot
   --width N          viewport width for screenshot and layout (default 1200)
   --height N         viewport height for screenshot (default 820)
+  --profile NAME     keep agent cookies in a named profile (text, links, forms,
+                     search, agent, mcp)
+  --no-media         skip images and web fonts for screenshot and layout
+  --runs N           bench: repetitions per URL (default 1)
+  --parallel N       bench: concurrent sessions (default 1)
+  --mode MODE        bench: text or render (default render)
   --help, --version
 """
 
@@ -35,6 +42,11 @@ pub struct Opts {
     pub help: bool = false
     pub version: bool = false
     pub err: str = ""
+    pub profile: str = ""
+    pub media: bool = true
+    pub runs: u64 = 1
+    pub parallel: u64 = 1
+    pub mode: str = "render"
 }
 
 pub fn parse_args(args: Vec<str>) -> Opts {
@@ -51,7 +63,25 @@ pub fn parse_args(args: Vec<str>) -> Opts {
             o.limits.allow_private = true
         } else if a == "--reader" {
             o.reader = true
-        } else if a == "--timeout" || a == "--max-bytes" || a == "--max-redirects" || a == "--width" || a == "--height" {
+        } else if a == "--no-media" {
+            o.media = false
+        } else if a == "--profile" || a == "--mode" {
+            if i >= args.len() {
+                o.err = "$a needs a value"
+                return o
+            }
+            let v = args[i].clone()
+            i += 1
+            if a == "--profile" {
+                if v.is_empty() { o.err = "--profile needs a name"; return o }
+                o.profile = move v
+            } else if v == "text" || v == "render" {
+                o.mode = move v
+            } else {
+                o.err = "--mode must be text or render"
+                return o
+            }
+        } else if a == "--timeout" || a == "--max-bytes" || a == "--max-redirects" || a == "--width" || a == "--height" || a == "--runs" || a == "--parallel" {
             if i >= args.len() {
                 o.err = "$a needs a value"
                 return o
@@ -66,6 +96,14 @@ pub fn parse_args(args: Vec<str>) -> Opts {
                 "--timeout" => { o.limits.timeout_ms = std.num.max(v, 100).to_u64() },
                 "--max-bytes" => { o.limits.max_bytes = std.num.max(v, 1024).to_u64() },
                 "--max-redirects" => { o.limits.max_redirects = v.to_u64() },
+                "--runs" => {
+                    if v < 1 || v > 100 { o.err = "--runs must be between 1 and 100"; return o }
+                    o.runs = v.to_u64()
+                },
+                "--parallel" => {
+                    if v < 1 || v > 64 { o.err = "--parallel must be between 1 and 64"; return o }
+                    o.parallel = v.to_u64()
+                },
                 "--width" => { o.width = std.num.clamp(v, 320, 4000) },
                 _ => { o.height = std.num.clamp(v, 200, 8000) },
             }
@@ -83,12 +121,12 @@ pub fn parse_args(args: Vec<str>) -> Opts {
 
 priv fn out(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(s) ?? () }
 
-priv fn one_shot(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio } {
+priv fn one_shot(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     if o.rest.is_empty() {
         std.sys.Stdio.eprintln("sangre ${o.cmd}: missing argument")
         return 2
     }
-    let b = sangre.agent.Bridge { limits: o.limits }
+    let b = sangre.agent.bridge(o.limits, o.profile)
     let arg = std.text.join(o.rest, " ")
     let r = if o.cmd == "search" {
         b.call("search", sangre.agent.Args { query: move arg })
@@ -101,6 +139,7 @@ priv fn one_shot(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.Cl
             b.call(tool, sangre.agent.Args { reader: o.reader, max_chars: 200000 })
         }
     }
+    b.persist()
     if r.ok {
         out("${r.text.trim_end()}\n")
         0
@@ -116,6 +155,7 @@ priv fn screenshot(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.
         return 2
     }
     let a = sangre.app.App.new(o.width, o.height, sangre.pages.Store {}, o.limits)
+    a.media = o.media
     let target = sangre.url.from_input(o.rest[0])
     if target != "sangre:start" { a.go(target, "GET", "") }
     if o.reader { a.toggle_reader() }
@@ -140,7 +180,8 @@ priv fn layout_cmd(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.
     }
     let t0 = std.sys.Clock.now()
     let fonts = sangre.font.load()
-    let r = try sangre.session.load(sangre.url.from_input(o.rest[0]), "GET", "", o.limits, true)
+    let jar = sangre.cookie.Jar {}
+    let r = try sangre.session.load_with(sangre.url.from_input(o.rest[0]), "GET", "", o.limits, true, mut jar, "")
     let d = match move r {
         .Ok(d) => move d,
         .Err(e) => {
@@ -149,11 +190,11 @@ priv fn layout_cmd(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.
         },
     }
     let t1 = std.sys.Clock.now()
-    let p = d.render(fonts, o.width)
+    let p = if o.media { sangre.session.render_full(mut d, mut fonts, o.width, o.height, o.limits, mut jar) } else { d.render(fonts, o.width) }
     let t2 = std.sys.Clock.now()
     let c = sangre.paint.Canvas.new(o.width, o.height)
     c.fill(0, 0, c.w, c.h, p.bg)
-    sangre.paint.page(mut c, fonts, p, [], 0, 0, 0)
+    sangre.paint.page_with(mut c, fonts, p, [], d.images, 0, 0, 0)
     let t3 = std.sys.Clock.now()
     out("{\"url\":${sangre.text.json_str(d.url)},\"status\":${d.status},\"nodes\":${d.dom.nodes.len()},\"items\":${p.items.len()},\"height\":${p.height},\"fetch_ms\":${ms(t0, t1)},\"layout_ms\":${ms(t1, t2)},\"paint_ms\":${ms(t2, t3)}}\n")
     0
@@ -190,8 +231,8 @@ pub fn parse_line(line: str) -> (str, sangre.agent.Args) {
     (cmd, a)
 }
 
-priv fn agent_repl(limits: sangre.net.Limits) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio } {
-    let b = sangre.agent.Bridge { limits }
+priv fn agent_repl(limits: sangre.net.Limits, profile: str) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let b = sangre.agent.bridge(limits, profile)
     let r = std.io.StdinLineReader.new(std.io.Options.bounded(65536))
     loop {
         let next = r.next_line_bytes() ?? return 1
@@ -201,8 +242,43 @@ priv fn agent_repl(limits: sangre.net.Limits) -> u8 needs { http.Client, http.Ho
         if line == "quit" || line == "exit" { return 0 }
         let (cmd, args) = parse_line(line)
         let o = b.call(cmd, args)
+        b.persist()
         out("${if o.ok { "ok" } else { "error" }}\n${o.text.trim_end()}\n.\n")
     }
+}
+
+priv fn bench_cmd(o: Opts) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if o.rest.len() != 1 {
+        std.sys.Stdio.eprintln("usage: sangre bench URLS [--runs N] [--parallel N] [--mode text|render]")
+        return 2
+    }
+    let text = std.sys.Fs.read_text(o.rest[0]) catch {
+        _ => {
+            std.sys.Stdio.eprintln("sangre: could not read ${o.rest[0]}")
+            return 1
+        },
+    }
+    let urls = sangre.bench.parse_urls(text)
+    if urls.is_empty() {
+        std.sys.Stdio.eprintln("sangre: no URLs in ${o.rest[0]}")
+        return 2
+    }
+    let cfg = sangre.bench.Config { runs: o.runs, parallel: o.parallel, mode: o.mode.clone(), width: o.width, height: o.height, limits: o.limits, media: o.media }
+    let rep = sangre.bench.run(urls, cfg) catch {
+        _ => {
+            std.sys.Stdio.eprintln("sangre: could not start bench workers")
+            return 1
+        },
+    }
+    out("${std.json.encode(rep)}\n")
+    0
+}
+
+priv fn bench_worker(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+    if o.rest.len() != 1 { return 2 }
+    let s = sangre.bench.measure(o.rest[0], o.mode, o.width, o.height, o.limits, o.media)
+    out("${std.json.encode(s)}\n")
+    0
 }
 
 pub fn main() -> u8 {
@@ -217,13 +293,15 @@ pub fn main() -> u8 {
             return 0
         }
         if o.version {
-            out("sangre 0.1.0\n")
+            out("sangre 0.2.0\n")
             return 0
         }
         match o.cmd {
             "" => sangre.app.run("", o.limits),
-            "mcp" => sangre.agent.serve(o.limits),
-            "agent" => agent_repl(o.limits),
+            "mcp" => sangre.agent.serve(o.limits, o.profile),
+            "agent" => agent_repl(o.limits, o.profile),
+            "bench" => bench_cmd(o),
+            "bench-worker" => bench_worker(o),
             "text" | "links" | "forms" | "search" => one_shot(o),
             "screenshot" => screenshot(o),
             "layout" => layout_cmd(o),

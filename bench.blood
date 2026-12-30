@@ -1,0 +1,243 @@
+namespace sangre.bench
+
+pub const SCHEMA: u64 = 1
+pub const VERSION: str = "0.2.0"
+
+pub struct Config {
+    pub runs: u64 = 1
+    pub parallel: u64 = 1
+    pub mode: str = "render"
+    pub width: i64 = 1200
+    pub height: i64 = 820
+    pub limits: sangre.net.Limits = sangre.net.Limits {}
+    pub media: bool = true
+}
+
+@derive(std.Json)
+pub struct Sample {
+    pub ok: bool = false
+    pub status: u16 = 0
+    pub final_url: str = ""
+    pub time_to_text_ms: Option<u64> = .None
+    pub time_to_render_ms: Option<u64> = .None
+    pub wall_ms: u64 = 0
+    pub peak_rss_kb: u64 = 0
+    pub bytes_fetched: u64 = 0
+    pub text_chars: u64 = 0
+    pub images: u64 = 0
+    pub image_bytes: u64 = 0
+    pub web_fonts: u64 = 0
+    pub error: str = ""
+}
+
+@derive(std.Json)
+pub struct PageResult {
+    pub url: str
+    pub ok_runs: u64 = 0
+    pub time_to_text_ms: Option<u64> = .None
+    pub time_to_render_ms: Option<u64> = .None
+    pub wall_ms: Option<u64> = .None
+    pub peak_rss_kb: u64 = 0
+    pub bytes_fetched: u64 = 0
+    pub errors: Vec<str> = []
+    pub samples: Vec<Sample> = []
+}
+
+@derive(std.Json)
+pub struct Hardware {
+    pub os: str = ""
+    pub arch: str = ""
+    pub kernel: str = ""
+    pub cpu: str = ""
+    pub cpus: u64 = 0
+    pub memory_kb: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Options {
+    pub runs: u64
+    pub parallel: u64
+    pub mode: str
+    pub width: i64
+    pub height: i64
+    pub timeout_ms: u64
+    pub max_bytes: u64
+    pub media: bool
+}
+
+@derive(std.Json)
+pub struct Report {
+    pub schema: u64 = SCHEMA
+    pub browser: str = "sangre"
+    pub version: str = VERSION
+    pub started_at: i64 = 0
+    pub duration_ms: u64 = 0
+    pub hardware: Hardware = Hardware {}
+    pub options: Options
+    pub results: Vec<PageResult> = []
+}
+
+/// One URL per line; blank lines and # comments are ignored.
+pub fn parse_urls(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in sangre.text.split(text, "\n") {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("#") { continue }
+        out.push(move t)
+    }
+    out
+}
+
+/// Reads a "Key: 123 kB" style value.
+pub fn field_kb(text: str, key: str) -> u64 {
+    for line in sangre.text.split(text, "\n") {
+        if line.starts_with(key) {
+            let rest = sangre.text.sub(line, key.len(), line.len())
+            let ws = sangre.text.words(rest)
+            if !ws.is_empty() { return std.num.max(sangre.text.parse_int(ws[0]) ?? 0, 0).to_u64() }
+        }
+    }
+    0
+}
+
+pub fn parse_cpuinfo(text: str, mut h: Hardware) {
+    for line in sangre.text.split(text, "\n") {
+        let .Some(c) = sangre.text.find(line, ":") else { continue }
+        let k = sangre.text.sub(line, 0, c).trim()
+        let v = sangre.text.sub(line, c + 1, line.len()).trim()
+        if k == "processor" { h.cpus += 1 }
+        if h.cpu.is_empty() && (k == "model name" || k == "Hardware" || k == "cpu model") { h.cpu = move v }
+    }
+}
+
+priv fn read_or(p: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(p) ?? "" }
+
+pub fn hardware() -> Hardware needs { std.sys.Fs, std.sys.Process } {
+    let h = Hardware {}
+    h.os = if std.os.linux() { "linux" } else if std.os.macos() { "macos" } else if std.os.windows() { "windows" } else { "other" }
+    h.kernel = read_or("/proc/sys/kernel/osrelease").trim()
+    parse_cpuinfo(read_or("/proc/cpuinfo"), mut h)
+    h.memory_kb = field_kb(read_or("/proc/meminfo"), "MemTotal:")
+    let cmd = std.sys.command("uname")
+    std.sys.arg(mut cmd, "-m")
+    cmd.stdout = .Capture
+    cmd.stderr = .Null
+    if (try std.sys.Process.run_status(cmd)) is .Ok(o) { h.arch = o.stdout.trim() }
+    h
+}
+
+priv fn ms(t0: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - t0) / 1000000 }
+
+/// Measures one page load in this process.
+pub fn measure(url: str, mode: str, width: i64, height: i64, lim: sangre.net.Limits, media: bool) -> Sample needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Fs } {
+    let s = Sample {}
+    let jar = sangre.cookie.Jar {}
+    let t0 = std.sys.Clock.now()
+    let render = mode == "render"
+    let fonts = if render { sangre.font.load() } else { sangre.font.Fonts { faces: [], names: [], bold: [], ascii: [] } }
+    let r = try sangre.session.load_with(url, "GET", "", lim, render, mut jar, "")
+    match move r {
+        .Err(e) => { s.error = e.message() },
+        .Ok(d) => {
+            let doc = move d
+            s.status = doc.status
+            s.final_url = doc.url.clone()
+            s.text_chars = doc.text().len()
+            s.time_to_text_ms = .Some(ms(t0))
+            if render {
+                let p = if media { sangre.session.render_full(mut doc, mut fonts, width, height, lim, mut jar) } else { doc.render(fonts, width) }
+                let c = sangre.paint.Canvas.new(width, height)
+                c.fill(0, 0, c.w, c.h, p.bg)
+                sangre.paint.page_with(mut c, fonts, p, [], doc.images, 0, 0, 0)
+                s.time_to_render_ms = .Some(ms(t0))
+                s.images = doc.images.ready()
+                s.image_bytes = doc.images.used
+                s.web_fonts = fonts.faces.len() - 3
+            }
+            if doc.status >= 400 { s.error = "HTTP ${doc.status}" } else { s.ok = true }
+        },
+    }
+    s.bytes_fetched = jar.fetched
+    s.peak_rss_kb = field_kb(read_or("/proc/self/status"), "VmHWM:")
+    s
+}
+
+pub fn median(xs: Vec<u64>) -> Option<u64> {
+    if xs.is_empty() { return .None }
+    let v = xs.clone()
+    v.sort()
+    .Some(v[v.len() / 2])
+}
+
+pub fn summarize(url: str, move samples: Vec<Sample>) -> PageResult {
+    let r = PageResult { url: sangre.text.own(url) }
+    let tt: Vec<u64> = []
+    let tr: Vec<u64> = []
+    let tw: Vec<u64> = []
+    let by: Vec<u64> = []
+    for s in samples {
+        r.peak_rss_kb = std.num.max(r.peak_rss_kb, s.peak_rss_kb)
+        if !s.ok {
+            r.errors.push(if s.error.is_empty() { "unknown error" } else { s.error.clone() })
+            continue
+        }
+        r.ok_runs += 1
+        if s.time_to_text_ms is .Some(v) { tt.push(v) }
+        if s.time_to_render_ms is .Some(v) { tr.push(v) }
+        tw.push(s.wall_ms)
+        by.push(s.bytes_fetched)
+    }
+    r.time_to_text_ms = median(tt)
+    r.time_to_render_ms = median(tr)
+    r.wall_ms = median(tw)
+    r.bytes_fetched = median(by) ?? 0
+    r.samples = move samples
+    r
+}
+
+pub fn worker_args(url: str, cfg: Config) -> Vec<str> {
+    let a: Vec<str> = ["bench-worker", sangre.text.own(url), "--mode", cfg.mode.clone(), "--width", "${cfg.width}", "--height", "${cfg.height}", "--timeout", "${cfg.limits.timeout_ms}", "--max-bytes", "${cfg.limits.max_bytes}", "--max-redirects", "${cfg.limits.max_redirects}"]
+    if cfg.limits.allow_private { a.push("--allow-private") }
+    if !cfg.media { a.push("--no-media") }
+    a
+}
+
+pub fn options(cfg: Config) -> Options {
+    Options { runs: cfg.runs, parallel: cfg.parallel, mode: cfg.mode.clone(), width: cfg.width, height: cfg.height, timeout_ms: cfg.limits.timeout_ms, max_bytes: cfg.limits.max_bytes, media: cfg.media }
+}
+
+/// Runs every URL cfg.runs times, each in a fresh worker process.
+pub fn run(urls: Vec<str>, cfg: Config) -> Report needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let t0 = std.sys.Clock.now()
+    let rep = Report { started_at: sangre.cookie.now_secs(), hardware: hardware(), options: options(cfg) }
+    let exe = std.sys.Process.self_path()?
+    let cmds: Vec<std.sys.Command> = []
+    for _ in 0..cfg.runs {
+        for u in urls {
+            let c = std.sys.command(exe)
+            for a in worker_args(u, cfg) { std.sys.arg(mut c, a) }
+            c.stdout = .Capture
+            c.stderr = .Null
+            std.sys.timeout(mut c, (cfg.limits.timeout_ms * 4 + 60000) * 1000000)
+            cmds.push(move c)
+        }
+    }
+    let outs = std.sys.run_batch(cmds, cfg.parallel)?
+    for k in 0..urls.len() {
+        let samples: Vec<Sample> = []
+        for r in 0..cfg.runs {
+            let i = r * urls.len() + k
+            if i >= outs.len() {
+                samples.push(Sample { error: "worker did not run" })
+                continue
+            }
+            let o = outs[i]
+            let s = if o.timed_out { Sample { error: "worker timed out" } } else { std.json.decode<Sample>(o.stdout.trim()) ?? Sample { error: "worker failed" } }
+            s.wall_ms = o.elapsed_ms
+            samples.push(move s)
+        }
+        rep.results.push(summarize(urls[k], move samples))
+    }
+    rep.duration_ms = ms(t0)
+    rep
+}

@@ -8,10 +8,11 @@ pub struct Canvas {
     pub cy0: i64 = 0
     pub cx1: i64 = 0
     pub cy1: i64 = 0
+    pub glyphs: sangre.font.Cache
 }
 
 pub fn Canvas.new(w: i64, h: i64) -> Canvas {
-    Canvas { w, h, px: Vec.filled((w * h).to_u64(), 0xffffff), cx1: w, cy1: h }
+    Canvas { w, h, px: Vec.filled((w * h).to_u64(), 0xffffff), cx1: w, cy1: h, glyphs: sangre.font.Cache.new() }
 }
 
 pub fn Canvas.clip(mut c: Canvas, x: i64, y: i64, w: i64, h: i64) {
@@ -64,11 +65,11 @@ pub fn Canvas.text(mut c: Canvas, f: sangre.font.Fonts, slot: u64, x: i64, base:
         let (ch, l) = sangre.text.scalar_at(s, i)
         i += l
         if ch == 9 {
-            pen += f.glyph(slot, 32).adv * 4
+            pen += f.adv(slot, 32) * 4
             continue
         }
         if ch < 32 || sangre.font.invisible(ch) { continue }
-        let g = f.glyph(slot, ch)
+        let g = c.glyphs.get(f, slot, ch)
         if pen > c.cx1 { break }
         if g.w > 0 && pen + g.x + g.w >= c.cx0 {
             for gy in 0..g.h {
@@ -78,7 +79,7 @@ pub fn Canvas.text(mut c: Canvas, f: sangre.font.Fonts, slot: u64, x: i64, base:
                 let row = (yy * c.w).to_u64()
                 let src = g.off + (gy * g.w).to_u64()
                 for gx in 0..g.w {
-                    let a = f.bits[src + gx.to_u64()].to_u32()
+                    let a = c.glyphs.bits[src + gx.to_u64()].to_u32()
                     if a == 0 { continue }
                     let xx = pen + g.x + gx + shear
                     if xx < c.cx0 || xx >= c.cx1 { continue }
@@ -93,7 +94,7 @@ pub fn Canvas.text(mut c: Canvas, f: sangre.font.Fonts, slot: u64, x: i64, base:
 
 /// Draws text vertically centered in a line box of height h.
 pub fn Canvas.line(mut c: Canvas, f: sangre.font.Fonts, slot: u64, x: i64, y: i64, h: i64, s: str, color: u32) {
-    let size = f.sizes[slot % f.sizes.len()]
+    let size = sangre.font.slot_size(slot)
     let base = y + (h - size) / 2 + size * 4 / 5
     c.text(f, slot, x, base, s, color, false)
 }
@@ -114,18 +115,54 @@ pub fn Canvas.image(mut c: Canvas, rgb: Vec<u8>, iw: i64, x: i64, y: i64, w: i64
     }
 }
 
-pub fn page(mut c: Canvas, f: sangre.font.Fonts, p: sangre.layout.Page, logo: Vec<u8>, ox: i64, oy: i64, scroll: i64) {
+/// Draws an RGBA image scaled into a box.
+pub fn Canvas.rgba(mut c: Canvas, e: sangre.img.Entry, x: i64, y: i64, w: i64, h: i64) {
+    if e.w <= 0 || e.h <= 0 || w <= 0 || h <= 0 { return }
+    let x0 = std.num.max(x, c.cx0)
+    let x1 = std.num.min(x + w, c.cx1)
+    let y0 = std.num.max(y, c.cy0)
+    let y1 = std.num.min(y + h, c.cy1)
+    if x0 >= x1 || y0 >= y1 { return }
+    let cols: Vec<u64> = Vec.with_capacity((x1 - x0).to_u64())
+    for px in x0..x1 { cols.push(((px - x) * e.w / w).to_u64() * 4) }
+    for py in y0..y1 {
+        let src = ((py - y) * e.h / h * e.w).to_u64() * 4
+        let row = (py * c.w + x0).to_u64()
+        for k in 0..cols.len() {
+            let at = src + cols[k]
+            let col = (e.rgba[at].to_u32() << 16) | (e.rgba[at + 1].to_u32() << 8) | e.rgba[at + 2].to_u32()
+            if e.alpha {
+                let a = e.rgba[at + 3].to_u32()
+                if a > 0 { c.px[row + k] = blend(c.px[row + k], col, a) }
+            } else {
+                c.px[row + k] = col
+            }
+        }
+    }
+}
+
+
+pub fn page_with(mut c: Canvas, f: sangre.font.Fonts, p: sangre.layout.Page, logo: Vec<u8>, imgs: sangre.img.Store, ox: i64, oy: i64, scroll: i64) {
     for it in p.items {
-        let y = oy + it.y - scroll
+        let y = oy + it.y - (if it.fixed { 0 } else { scroll })
         if y > c.cy1 || y + it.h < c.cy0 || it.w <= 0 || it.h <= 0 { continue }
         let x = ox + it.x
         match it.op {
             .Rect => c.fill(x, y, it.w, it.h, it.color),
-            .Image => c.image(logo, 160, x, y, it.w, it.h),
+            .Image => {
+                if it.img == 0 {
+                    c.image(logo, 160, x, y, it.w, it.h)
+                } else if it.img <= imgs.entries.len() && imgs.entries[it.img - 1].state == .Ready {
+                    c.rgba(imgs.entries[it.img - 1], x, y, it.w, it.h)
+                } else {
+                    c.fill(x, y, it.w, it.h, 0xeeeeee)
+                }
+            },
             .Text => {
-                let size = f.sizes[it.slot % f.sizes.len()]
+                let size = sangre.font.slot_size(it.slot)
                 let base = y + (it.h - size) / 2 + size * 4 / 5
                 c.text(f, it.slot, x, base, it.text, it.color, it.italic)
+                if it.faux_bold { c.text(f, it.slot, x + 1, base, it.text, it.color, it.italic) }
                 if it.underline { c.fill(x, base + 2, it.w, 1, it.color) }
                 if it.strike { c.fill(x, base - size / 3, it.w, 1, it.color) }
             },

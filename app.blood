@@ -25,6 +25,9 @@ pub struct App {
     pub h: i64
     pub status: str = ""
     pub quit: bool = false
+    pub jar: sangre.cookie.Jar = sangre.cookie.Jar {}
+    pub media: bool = true
+    pub fonts_for: str = ""
 }
 
 pub const TAB_H: i64 = 34
@@ -145,9 +148,15 @@ pub fn App.go(mut a: App, url: str, method: str, body: str) needs { http.Client,
         a.jump(frag)
         return
     }
-    let r = try sangre.session.load(url, method, body, a.limits, true)
+    let from = a.url()
+    let r = try sangre.session.load_with(url, method, body, a.limits, true, mut a.jar, from)
     match move r {
-        .Ok(d) => a.show(move d, frag),
+        .Ok(d) => {
+            let doc = move d
+            if a.media { doc.collect_images() }
+            a.show(move doc, frag)
+            let _ = a.load_media()
+        },
         .Err(e) => a.show(sangre.doc.from_html(url, 0, sangre.pages.error(url, e.message())), ""),
     }
 }
@@ -237,8 +246,7 @@ pub fn App.click(mut a: App, x: i64, y: i64) needs { http.Client, http.HostLooku
         return
     }
     a.focus = .Page
-    let py = y - TOP + a.tabs[a.cur].scroll
-    let node = a.tabs[a.cur].page.hit(x, py)
+    let node = a.tabs[a.cur].page.hit_view(x, y - TOP, a.tabs[a.cur].scroll)
     if node == 0 { return }
     a.activate(node)
 }
@@ -248,14 +256,57 @@ pub fn App.reload(mut a: App, u: str) needs { http.Client, http.HostLookup, std.
     let d = if u.starts_with("sangre:") {
         sangre.doc.from_html(u, 200, sangre.pages.internal(u, a.store))
     } else {
-        match try sangre.session.load(u, "GET", "", a.limits, true) {
-            .Ok(d) => move d,
+        match try sangre.session.load_with(u, "GET", "", a.limits, true, mut a.jar, u) {
+            .Ok(d) => {
+                let doc = move d
+                if a.media { doc.collect_images() }
+                move doc
+            },
             .Err(e) => sangre.doc.from_html(u, 0, sangre.pages.error(u, e.message())),
         }
     }
     a.tabs[a.cur].session.history[at] = move d
+    a.fonts_for = ""
     a.relayout()
     a.sync_address()
+    let _ = a.load_media()
+}
+
+/// Loads the current page's web fonts and the images near the viewport.
+pub fn App.load_media(mut a: App) -> bool needs { http.Client, http.HostLookup, std.sys.Clock } {
+    if !a.media { return false }
+    let t = a.cur
+    let at = a.tabs[t].session.at
+    let u = a.url()
+    let key = "$t:$at:$u"
+    let changed = false
+    if a.fonts_for != key {
+        let had = a.fonts.faces.len() > 3
+        a.fonts.reset()
+        let n = if sangre.url.is_web(u) { sangre.session.load_fonts(a.tabs[t].session.history[at], mut a.fonts, a.limits, mut a.jar) } else { 0 }
+        a.fonts_for = move key
+        changed = had || n > 0
+        // Other pages in history give their pixels back.
+        for k in 0..a.tabs[t].session.history.len() {
+            if k != at { a.tabs[t].session.history[k].images.drop_all() }
+        }
+    }
+    if changed { a.relayout() }
+    let got = a.lazy_images()
+    changed || got
+}
+
+pub fn App.lazy_images(mut a: App) -> bool needs { http.Client, http.HostLookup, std.sys.Clock } {
+    if !a.media || a.tabs[a.cur].reader { return false }
+    let t = a.cur
+    let at = a.tabs[t].session.at
+    let top = a.tabs[t].scroll
+    let vh = a.view_h()
+    let want = sangre.session.wanted_images(a.tabs[t].session.history[at], a.tabs[t].page, top, top + vh * 2, 24)
+    if want.is_empty() { return false }
+    let _ = sangre.session.fetch_images(mut a.tabs[t].session.history[at], want, 24, a.limits, mut a.jar)
+    a.relayout()
+    true
 }
 
 priv fn App.activate(mut a: App, node: u64) needs { http.Client, http.HostLookup, std.sys.Clock } {
@@ -479,7 +530,7 @@ pub fn App.draw(a: App, mut c: sangre.paint.Canvas) {
     let vh = a.view_h()
     c.clip(0, TOP, a.w, vh)
     c.fill(0, TOP, a.w, vh, p.bg)
-    sangre.paint.page(mut c, f, p, a.logo, 0, TOP, a.tabs[a.cur].scroll)
+    sangre.paint.page_with(mut c, f, p, a.logo, s.history[s.at].images, 0, TOP, a.tabs[a.cur].scroll)
     if a.focus is .Field { node } {
         for it in p.items {
             if it.node == node && it.op == .Rect {
@@ -507,11 +558,13 @@ pub fn run(start: str, limits: sangre.net.Limits) -> u8 needs { http.Client, htt
         return 2
     }
     let a = App.new(1200, 820, sangre.pages.load_store(), limits)
+    a.jar = sangre.pages.load_cookies("")
     if !start.is_empty() { a.go(sangre.url.from_input(start), "GET", "") }
     let c = sangre.paint.Canvas.new(a.w, a.h)
     a.draw(mut c)
     win.present(c)
     let saved = std.json.encode(a.store)
+    let saved_ck = std.json.encode(a.jar.cookies)
     while !a.quit {
         let evs = win.next()
         let dirty = false
@@ -553,6 +606,15 @@ pub fn run(start: str, limits: sangre.net.Limits) -> u8 needs { http.Client, htt
         if dirty && !a.quit {
             a.draw(mut c)
             win.present(c)
+            if a.load_media() {
+                a.draw(mut c)
+                win.present(c)
+            }
+            let ck = std.json.encode(a.jar.cookies)
+            if ck != saved_ck {
+                sangre.pages.save_cookies("", a.jar)
+                saved_ck = move ck
+            }
             let now = std.json.encode(a.store)
             if now != saved {
                 sangre.pages.save_store(a.store)
@@ -561,6 +623,7 @@ pub fn run(start: str, limits: sangre.net.Limits) -> u8 needs { http.Client, htt
         }
     }
     sangre.pages.save_store(a.store)
+    sangre.pages.save_cookies("", a.jar)
     sangre.x11.Window.close(move win)
     0
 }

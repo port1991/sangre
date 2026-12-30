@@ -5,6 +5,7 @@ pub struct Session {
     pub history: Vec<sangre.doc.Document> = []
     pub at: u64 = 0
     pub limits: sangre.net.Limits
+    pub jar: sangre.cookie.Jar = sangre.cookie.Jar {}
 }
 
 pub const MAX_HISTORY: u64 = 20
@@ -14,13 +15,19 @@ pub fn Session.new(id: str, limits: sangre.net.Limits) -> Session { Session { id
 pub fn Session.is_empty(s: Session) -> bool { s.history.is_empty() }
 
 pub fn load(url: str, method: str, body: str, lim: sangre.net.Limits, styles: bool) -> sangre.doc.Document needs { http.Client, http.HostLookup, std.sys.Clock } fails { sangre.net.Error } {
+    let jar = sangre.cookie.Jar {}
+    load_with(url, method, body, lim, styles, mut jar, "")?
+}
+
+pub fn load_with(url: str, method: str, body: str, lim: sangre.net.Limits, styles: bool, mut jar: sangre.cookie.Jar, from: str) -> sangre.doc.Document needs { http.Client, http.HostLookup, std.sys.Clock } fails { sangre.net.Error } {
+    let nav = sangre.net.Opts { from: sangre.text.own(from) }
     let r = if method == "GET" && url.starts_with(sangre.url.SEARCH_PREFIX) {
         let q = sangre.url.query_param(url, "q") ?? ""
-        let f = sangre.net.fetch("https://html.duckduckgo.com/html/", "POST", "q=${sangre.text.form_encode(q)}", lim)?
+        let f = sangre.net.fetch_with("https://html.duckduckgo.com/html/", "POST", "q=${sangre.text.form_encode(q)}", lim, mut jar, nav)?
         f.url = sangre.text.own(url)
         move f
     } else {
-        sangre.net.fetch(url, method, body, lim)?
+        sangre.net.fetch_with(url, method, body, lim, mut jar, nav)?
     }
     let ct = sangre.text.lower(r.ctype)
     let htmlish = ct.is_empty() || ct.contains("html") || ct.contains("xml")
@@ -33,26 +40,29 @@ pub fn load(url: str, method: str, body: str, lim: sangre.net.Limits, styles: bo
         let n: u64 = 0
         let total: u64 = 0
         let sl = sangre.net.Limits { timeout_ms: 5000, max_bytes: 1048576, ..lim }
+        let sub = sangre.net.Opts { from: doc.url.clone(), navigation: false }
         for l in links {
-            if n >= 8 || total > 2 * 1024 * 1024 { break }
+            if n >= 24 || total > 2 * 1024 * 1024 { break }
             n += 1
-            let got = try sangre.net.fetch(l, "GET", "", sl)
+            let got = try sangre.net.fetch_with(l, "GET", "", sl, mut jar, sub)
             if got is .Ok(c) {
                 if c.status == 200 {
                     for imp in sangre.css.imports(c.body) {
                         let iu = sangre.url.resolve(c.url, imp)
-                        if !sangre.url.is_web(iu) || n >= 12 { continue }
+                        if !sangre.url.is_web(iu) || n >= 28 { continue }
                         n += 1
-                        let g2 = try sangre.net.fetch(iu, "GET", "", sl)
+                        let g2 = try sangre.net.fetch_with(iu, "GET", "", sl, mut jar, sub)
                         if g2 is .Ok(c2) {
                             if c2.status == 200 {
                                 total += c2.body.len()
                                 doc.css.push(c2.body.clone())
+                                doc.css_urls.push(c2.url.clone())
                             }
                         }
                     }
                     total += c.body.len()
                     doc.css.push(c.body.clone())
+                    doc.css_urls.push(c.url.clone())
                 }
             }
         }
@@ -68,14 +78,16 @@ pub fn Session.push(mut s: Session, move doc: sangre.doc.Document) {
 }
 
 pub fn Session.open(mut s: Session, url: str) needs { http.Client, http.HostLookup, std.sys.Clock } fails { sangre.net.Error } {
-    let doc = load(url, "GET", "", s.limits, false)?
+    let from = if s.history.is_empty() { "" } else { s.history[s.at].url.clone() }
+    let doc = load_with(url, "GET", "", s.limits, false, mut s.jar, from)?
     s.push(move doc)
 }
 
 pub fn Session.submit(mut s: Session, form: u64) needs { http.Client, http.HostLookup, std.sys.Clock } fails { sangre.net.Error } {
     if s.history.is_empty() { fail .Refused { why: "no page is open" } }
     let .Some(sub) = s.history[s.at].submission(form) else { fail .Refused { why: "no form with index $form" } }
-    let doc = load(sub.url, sub.method, sub.body, s.limits, false)?
+    let from = s.history[s.at].url.clone()
+    let doc = load_with(sub.url, sub.method, sub.body, s.limits, false, mut s.jar, from)?
     s.push(move doc)
 }
 
@@ -89,4 +101,122 @@ pub fn Session.forward(mut s: Session) -> bool {
     if s.history.is_empty() || s.at + 1 >= s.history.len() { return false }
     s.at += 1
     true
+}
+
+/// Fetches a binary subresource for a page.
+pub fn resource(page: str, url: str, lim: sangre.net.Limits, mut jar: sangre.cookie.Jar) -> Option<Vec<u8>> needs { http.Client, http.HostLookup, std.sys.Clock } {
+    if url.starts_with("data:") { return sangre.img.data_url(url) }
+    let o = sangre.net.Opts { from: sangre.text.own(page), navigation: false, binary: true }
+    let r = try sangre.net.fetch_with(url, "GET", "", lim, mut jar, o)
+    match move r {
+        .Ok(f) => if f.status == 200 { .Some(move f.bytes) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+/// Picks up to max pending images near [top, bottom).
+pub fn wanted_images(doc: sangre.doc.Document, page: sangre.layout.Page, top: i64, bottom: i64, max: u64) -> Vec<u64> {
+    if doc.images.entries.is_empty() || doc.images.used >= doc.images.cap { return [] }
+    let want: Vec<u64> = []
+    let seen: Vec<bool> = Vec.filled(doc.images.entries.len(), false)
+    for it in page.items {
+        if it.op == .Image && it.img > 0 && it.img <= doc.images.entries.len() {
+            let k = it.img - 1
+            seen[k] = true
+            if doc.images.entries[k].state == .Pending && it.y < bottom && it.y + it.h >= top && !want.contains(k) { want.push(k) }
+        }
+    }
+    // Unsized images have no box yet; take the ones whose position is near the viewport.
+    for id in page.imgs {
+        if want.len() >= max { break }
+        let u = doc.image_url(id)
+        if u.is_empty() { continue }
+        if doc.images.find(u) is .Some(k) {
+            if seen[k] || doc.images.entries[k].state != .Pending { continue }
+            seen[k] = true
+            let y = near_y(page, doc.dom, id)
+            if y >= 0 && y < bottom && y >= top - 400 { want.push(k) }
+        }
+    }
+    want
+}
+
+pub fn fetch_images(mut doc: sangre.doc.Document, want: Vec<u64>, max: u64, lim: sangre.net.Limits, mut jar: sangre.cookie.Jar) -> u64 needs { http.Client, http.HostLookup, std.sys.Clock } {
+    let il = sangre.net.Limits { timeout_ms: std.num.min(lim.timeout_ms, 6000), max_bytes: std.num.min(lim.max_bytes, 3145728), ..lim }
+    let n: u64 = 0
+    let done: u64 = 0
+    for k in want {
+        if n >= max || doc.images.used >= doc.images.cap { break }
+        n += 1
+        let u = doc.images.entries[k].url.clone()
+        let from = doc.url.clone()
+        match resource(from, u, il, mut jar) {
+            .Some(b) => { if doc.images.put(k, b) { done += 1 } },
+            .None => { doc.images.entries[k].state = .Failed },
+        }
+    }
+    done
+}
+
+/// Approximate y of a node that may have no box of its own. -1 when hidden.
+priv fn near_y(page: sangre.layout.Page, d: sangre.html.Doc, id: u64) -> i64 {
+    let best: i64 = 0
+    let best_node: u64 = 0
+    for it in page.items {
+        if it.node == id { return it.y }
+        if it.node != 0 && it.node < id && it.node >= best_node && it.node < d.nodes.len() {
+            best_node = it.node
+            best = it.y
+        }
+    }
+    best
+}
+
+priv fn count_of(s: str, needle: str) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while n < 2 && sangre.text.find_from(s, needle, i) is .Some(k) {
+        n += 1
+        i = k + needle.len()
+    }
+    n
+}
+
+/// Loads up to four web fonts for the page.
+pub fn load_fonts(doc: sangre.doc.Document, mut fonts: sangre.font.Fonts, lim: sangre.net.Limits, mut jar: sangre.cookie.Jar) -> u64 needs { http.Client, http.HostLookup, std.sys.Clock } {
+    fonts.reset()
+    let faces = doc.font_faces()
+    let n: u64 = 0
+    let tries: u64 = 0
+    let fl = sangre.net.Limits { timeout_ms: std.num.min(lim.timeout_ms, 5000), max_bytes: std.num.min(lim.max_bytes, 2097152), ..lim }
+    let all = sangre.text.lower(std.text.join(doc.css, "\n"))
+    let inl = sangre.text.lower(doc.html)
+    for ff in faces {
+        if n >= 4 || tries >= 6 { break }
+        let uses = count_of(all, ff.family) + count_of(inl, ff.family)
+        if uses < 2 { continue }
+        let dup = false
+        for k in 3..fonts.names.len() {
+            if fonts.names[k] == ff.family && fonts.bold[k] == ff.bold { dup = true }
+        }
+        if dup { continue }
+        tries += 1
+        let .Some(b) = resource(doc.url, ff.url, fl, mut jar) else { continue }
+        let .Some(sf) = sangre.webfont.to_sfnt(move b) else { continue }
+        let .Some(face) = sangre.ttf.parse(move sf) else { continue }
+        let _ = fonts.add(move face, ff.family, ff.bold)
+        n += 1
+    }
+    n
+}
+
+/// Lays out a page with its web fonts and the images in the first viewport.
+pub fn render_full(mut doc: sangre.doc.Document, mut fonts: sangre.font.Fonts, width: i64, height: i64, lim: sangre.net.Limits, mut jar: sangre.cookie.Jar) -> sangre.layout.Page needs { http.Client, http.HostLookup, std.sys.Clock } {
+    let _ = load_fonts(doc, mut fonts, lim, mut jar)
+    doc.collect_images()
+    let p = doc.render(fonts, width)
+    let want = wanted_images(doc, p, 0, height, 24)
+    if want.is_empty() { return p }
+    let _ = fetch_images(mut doc, want, 24, lim, mut jar)
+    doc.render(fonts, width)
 }

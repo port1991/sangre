@@ -1,0 +1,328 @@
+namespace sangre.tests02
+
+priv const PNG: str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGP8z4AATEhsBgAZNQEDGy9LEgAAAABJRU5ErkJggg=="
+priv const JPEG: str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAACAAQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDi6KKK+ZP3E//Z"
+priv const GIF: str = "R0lGODdhBAACAIEAAP8AAAAAAAAAAAAAACwAAAAABAACAAAIBwABCBwoMCAAOw=="
+priv const WEBP: str = "UklGRhwAAABXRUJQVlA4TA8AAAAvA0AAAAcQ/Y/+ByKi/wEA"
+priv const WOFF: str = "d09GRgABAAAAAARkAAsAAAAABTQAAl64AAAAAAAAAAAAAAAAAAAAAAAAAABPUy8yAAABfAAAAEwAAABWahxv9GNtYXAAAAHgAAAAMgAAADwBov/6Z2FzcAAABFgAAAAMAAAADAAHAAdnbHlmAAACJAAAAToAAAE+wi3RJ2hlYWQAAAEIAAAANgAAADYtAXO+aGhlYQAAAUAAAAAfAAAAJAznA7JobXR4AAAByAAAABgAAAAYHZsDlGxvY2EAAAIUAAAADgAAAA4BQADmbWF4cAAAAWAAAAAbAAAAIAAPAENuYW1lAAADYAAAAOMAAAHUJ+09vnBvc3QAAAREAAAAEwAAACD/2wBaAAEAAAACXrjhGCYFXw889QAfCAAAAAAA4PrROQAAAADnWfiHABD/4wVoBmYAAAAIAAIAAAAAAAB4nGNgZGBgz/0ny8DAWssgwCDImsEAFEEBbABHJgKoAHicY2BkYGBgY1BkYGZQAGIQDwGYGBgBB1AAUwB4nGNgZOFjnMDAysDAasw6k4GBUQ5CM19nSGMSYmBg4mZjZuZgYWJiYQAKMiCBgDTXFAYHBkeGl2wi/0QYZ7HnMj4GCjOC5AB0RgniBM0AZgV5ABAFfQDJBOwAcQQAAXME7ABxeJxjYGBgYmBgYAZiESDJCKZZGDSANBuQZgTKOjG8/P8fyHcE0f8P/JcBqwICAKNICZcAAAAAAAAAHABTAIUAkwCfAAB4nGNgYhBgYGDNYL3KwMTAxcDAyKjIaMyozKzIrMy05987JtV/1U+ZLC91/I3vuMrK91eSed0vbcb6f40MzAwnGRhY3gD1cTAIMigAdQoqGpmZmqgpwxmqikZioiJs7GJAkkVZkXEyo8viuXMX/9vDqD1l4sQp/7iZWJ7/aqiZuvTfh99/XzCd/Hu3vbunlSntn11+UWHBsgMbOxeJKJyeceIWA9Bthf8fs9SzVDOIMEgD7RJVFBMzNjIzF2VjU1ZgEBRgMDZiYFdTU1ZiY2ep/7OJ5+z2rONJyRey/335d5xR888jRvYdTEs7Zu3kY4qL2nfcxGSdlg6jBSMXozCj87+7R6ZvWTcP5PVilnfMQWxpQL8xgAKBqfv4v10z2dL+dfz/D7GfLU1IDSQrwM7AwtDNwAAAjVFlmQAAeJyVj0tLAzEURk9sfa5FXGapIFJa0LUPBDcuqrhwl9ZRW3WmdGrBf+9pHEp1pVyS++XmeyTAJg+0CO1tCB1ocGDP0zdeYytcNbi1Mm+v4HX2w02DN9gNT1xQMeGTKSOeeWFG5IAhh/YuHasnGsiInMuZUbumFCTeOXJ6TSn/WHTGmxXpL73qfCrshZq5+6PMnT+knixT70yamzVWU8pevCOp+V/ipWis7p4PGUO5KbsVWZHyj6IupftEzkDfkbyovjI95bvfPrfZpfZFlfXqdJFay62yU9fsHqc/VI3mCx9wQs8AeJxjYGYAg/83GKIYsAAAMy8CNQAAAAACAAgAAv//AAM="
+priv const WOFF2: str = "d09GMgABAAAAAAK8AAsAAAAABTQAAAJxAAJeuAAAAAAAAAAAAAAAAAAAAAAAAAAABlYAPBEMCoJAghcBNgIkAxgLDgAEIAWDVAcgGzoEEdWbzSh+JNi2kdM/pc4Fqb04iEc7vnlJFt84Q3uUS4mVXIkJAAPXhjRKuohKZo0q2mb2JmY7wAkPnmnik2GCSRrYTBMOSzTurrsA0yBATG9IIqXJK0k6EBMpi3DAKeasBsmYC+lHBCoWVJirtW+UMoAGAABoHNToTmWq8N6N/x8va7z+8hIQAEABGohHI0A8htyAi0FQVOW9tUAV2sSetukCAIDCR1mLBsAFIBzwgfrAaCASCAcAFBqFWKv9kJCoBM+M7RU1Jmx0aNvI1qF9TcTcRzL5YWgfpXnXqLkPmHS/+QNPnoVGjiU6vjZs7qNW3L8fOu+Nnvo2bO7r5g8fhs6533xsWPfQfBciY97kSG6283W25Q/uzpyweeaEByy5nK361nUz5s5bN21rtR5n8y1bNGDI4EUDl33dbt7+OrVn9sTNY+OWZdp2ddXlqCd/kqn1ueO/YdiJ6xcP9blYrEuxnV3z3MrXN7x0qdC43FX/vnCzHjonK7btm7Xm8I6I9eQ+GFyqMXI1sTnREO1hmAsGYLB9aSa6AQKojofzPr1SrVNU+W9+Jh+AZ7/vlAF42+bnTKLtS6eXGwA+CgABr///DOCMJ5oYpxcCAAAAuOYGgTOaaGc8V8wnBhtkqAxAAJcsaDKjEQAAABQCeLRFIyYEpDAAQqIUhsKXml633jAckqXhzC7xElCNS7O+sNpUmPIZ9tvtAawHsVVZFZLGJW4JX+MaAu6HVuJcWcqikWI9+abzbT5pE12aaBBqflurS0ffNbihiZ4zaPE+bIKsZsFyiDRSm5zVHzQpSZr6t8TSpijv14fLVi2MS7KP/w=="
+
+priv const HOST: str = "https://93.184.215.14"
+
+priv fn b64(s: str) -> Vec<u8> { std.enc.base64_decode_vec(std.bytes.of_str(s), .Standard) ?? [] }
+
+priv fn route(path: str, ctype: str, move body: Vec<u8>) -> http.StubRoute {
+    let h = http.ClientHeaders.new()
+    h.set("content-type", ctype) ?? ()
+    http.StubRoute.any(.Exact { path: sangre.text.own(path) }, .Ok { status: 200, headers: move h, body: move body })
+}
+
+priv fn html(path: str, body: str) -> http.StubRoute { route(path, "text/html", std.bytes.of_str(body)) }
+
+priv fn cookie_route(path: str, cookie: str) -> http.StubRoute {
+    let h = http.ClientHeaders.new()
+    h.set("content-type", "text/html") ?? ()
+    h.set("set-cookie", cookie) ?? ()
+    http.StubRoute.any(.Exact { path: sangre.text.own(path) }, .Ok { status: 200, headers: move h, body: std.bytes.of_str("<p>set</p>") })
+}
+
+priv fn site() -> http.ClientStubConfig {
+    http.ClientStubConfig { routes: [
+        cookie_route("/login", "sid=abc; Path=/; Max-Age=3600"),
+        html("/me", "<title>Me</title><p>profile page</p>"),
+        html("/pics", "<body style='margin:0'><img src='/a.png' width='40' height='20'><div style='height:3000px'></div><img src='/b.png' width='40' height='20'></body>"),
+        route("/a.png", "image/png", b64(PNG)),
+        route("/b.png", "image/png", b64(PNG)),
+        html("/font", "<style>@font-face { font-family: Fancy; src: url(/f.woff2) format('woff2') } p { font-family: Fancy, sans-serif }</style><p>ABé</p>"),
+        route("/f.woff2", "font/woff2", b64(WOFF2)),
+    ] }
+}
+
+priv fn at(p: sangre.layout.Page, t: str) -> u64 {
+    for i in 0..p.items.len() {
+        if p.items[i].op == .Text && p.items[i].text.contains(t) { return i }
+    }
+    0
+}
+
+priv fn lay(f: sangre.font.Fonts, body: str) -> sangre.layout.Page {
+    let doc = sangre.doc.from_html("https://example.org/", 200, "<body style='margin:0'>$body</body>")
+    doc.render(f, 800)
+}
+
+test "images decode in every format" {
+    for src in [PNG, JPEG, GIF, WEBP] {
+        let im = sangre.img.decode(b64(src))
+        assert im is .Some(_)
+        if im is .Some(i) { assert i.w == 4 && i.h == 2 }
+    }
+    assert sangre.img.decode(std.bytes.of_str("not an image")) is .None
+    assert sangre.img.data_url("data:image/png;base64,$PNG") is .Some(_)
+    assert sangre.img.data_url("data:text/plain,hi") is .None
+    assert sangre.pixlathe.fit_size(2000, 1000, 1000, false) == (1000, 500)
+}
+
+test "image store caps memory" {
+    let s = sangre.img.Store { cap: 40 }
+    let a = s.add("a") ?? 9
+    let b = s.add("b") ?? 9
+    assert s.put(a, b64(PNG))
+    assert s.used == 32
+    assert !s.put(b, b64(PNG))
+    assert s.entries[b].state == .Failed
+    assert s.ready() == 1
+    s.drop_all()
+    assert s.used == 0 && s.entries[a].state == .Pending
+}
+
+test "images are sized and painted" {
+    let f = sangre.font.load()
+    let doc = sangre.doc.from_html("https://example.org/", 200, "<body style='margin:0'><img src='data:image/png;base64,$PNG' style='display:block;width:40px'></body>")
+    doc.collect_images()
+    assert doc.images.entries.len() == 1
+    assert doc.images.put(0, b64(PNG))
+    let p = doc.render(f, 400)
+    let found = false
+    for it in p.items {
+        if it.op == .Image && it.img == 1 {
+            assert it.w == 40 && it.h == 20
+            found = true
+        }
+    }
+    assert found
+    let c = sangre.paint.Canvas.new(100, 50)
+    sangre.paint.page_with(mut c, f, p, [], doc.images, 0, 0, 0)
+    assert c.px[5 * 100 + 5] == 0xff0000
+    let s = sangre.style.Style { img_w: 200, img_h: 100, width: .Px { v: 100 }, max_width: .Px { v: 50 } }
+    assert sangre.layout.image_size(s, 800) == (50, 25)
+}
+
+test "images load lazily" {
+    provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+        let jar = sangre.cookie.Jar {}
+        let lim = sangre.net.Limits {}
+        let doc = sangre.session.load_with("$HOST/pics", "GET", "", lim, true, mut jar, "")?
+        let f = sangre.font.load()
+        let _ = sangre.session.render_full(mut doc, mut f, 800, 600, lim, mut jar)
+        assert doc.images.entries.len() == 2
+        assert doc.images.entries[0].state == .Ready
+        assert doc.images.entries[1].state == .Pending
+        let p = doc.render(f, 800)
+        let want = sangre.session.wanted_images(doc, p, 2900, 3500, 10)
+        assert want.len() == 1
+        assert sangre.session.fetch_images(mut doc, want, 10, lim, mut jar) == 1
+        assert doc.images.ready() == 2
+    }
+}
+
+test "cookie parsing and matching" {
+    let now: i64 = 1000000
+    let j = sangre.cookie.Jar {}
+    j.store("a=1; Path=/", "https://www.example.com/x/y", now)
+    j.store("b=2; Domain=example.com; Path=/x", "https://www.example.com/x/y", now)
+    j.store("c=3; Secure; Path=/", "https://www.example.com/", now)
+    j.store("d=4; Domain=evil.com", "https://www.example.com/", now)
+    j.store("e=5; Domain=com", "https://www.example.com/", now)
+    assert j.cookies.len() == 3
+    let h = j.header("https://www.example.com/x/z", now, .SameSite)
+    assert h.starts_with("b=2") && h.contains("a=1") && h.contains("c=3")
+    assert j.header("https://api.example.com/x", now, .SameSite) == "b=2"
+    assert !j.header("http://www.example.com/", now, .SameSite).contains("c=3")
+    assert j.header("https://other.org/", now, .SameSite) == ""
+    assert sangre.cookie.path_match("/a/b", "/a") && !sangre.cookie.path_match("/ab", "/a")
+}
+
+test "cookie expiry and SameSite" {
+    let now: i64 = 1000000
+    let j = sangre.cookie.Jar {}
+    j.store("s=1; SameSite=Strict", "https://example.com/", now)
+    j.store("l=1; SameSite=Lax", "https://example.com/", now)
+    j.store("n=1; SameSite=None; Secure", "https://example.com/", now)
+    j.store("bad=1; SameSite=None", "https://example.com/", now)
+    assert j.cookies.len() == 3
+    assert j.header("https://example.com/", now, .CrossSubresource) == "n=1"
+    let nav = j.header("https://example.com/", now, .CrossNavigation)
+    assert nav.contains("l=1") && !nav.contains("s=1")
+    assert sangre.cookie.context("https://a.example.com/", "https://b.example.com/", true) == .SameSite
+    assert sangre.cookie.context("https://example.com/", "https://other.org/", false) == .CrossSubresource
+    j.store("t=1; Max-Age=60", "https://example.com/", now)
+    assert j.persistent(now).cookies.len() == 1
+    assert !j.header("https://example.com/", now + 61, .SameSite).contains("t=1")
+    j.prune(now + 61)
+    assert j.cookies.len() == 3
+    j.store("s=; Max-Age=0", "https://example.com/", now)
+    assert j.cookies.len() == 2
+    assert sangre.cookie.parse_date("Wed, 21 Oct 2015 07:28:00 GMT") == .Some(1445412480)
+}
+
+test "sessions keep their own cookies" {
+    provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+        let b = sangre.agent.Bridge { limits: sangre.net.Limits {} }
+        assert b.call("open", sangre.agent.Args { session: "one", url: "$HOST/login" }).ok
+        assert b.call("open", sangre.agent.Args { session: "two", url: "$HOST/me" }).ok
+        assert b.call("open", sangre.agent.Args { session: "one", url: "$HOST/me" }).ok
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 3
+        assert reqs[1].headers.get("cookie") == .None
+        assert reqs[2].headers.get("cookie") == .Some("sid=abc")
+        assert b.sessions[1].jar.cookies.is_empty()
+    }
+}
+
+test "cookie profiles persist" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, http.LiteralLookup, http.Client.Stub(site()) } {
+        let b = sangre.agent.bridge(sangre.net.Limits {}, "work")
+        assert b.call("open", sangre.agent.Args { url: "$HOST/login" }).ok
+        b.persist()
+        let again = sangre.agent.bridge(sangre.net.Limits {}, "work")
+        assert again.call("open", sangre.agent.Args { url: "$HOST/me" }).ok
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs[1].headers.get("cookie") == .Some("sid=abc")
+        assert sangre.pages.load_cookies("other").cookies.is_empty()
+        assert sangre.pages.profile_dir("../x").ends_with("/profiles/x")
+    }
+}
+
+test "flexbox grow, justify and align" {
+    let f = sangre.font.load()
+    let p = lay(f, "<div style='display:flex;width:600px'><div style='flex:1'>one</div><div style='flex:1'>two</div></div>")
+    assert p.items[at(p, "two")].x == 300
+    let q = lay(f, "<div style='display:flex;width:600px;justify-content:space-between'><div style='width:100px'>l</div><div style='width:100px'>r</div></div>")
+    assert q.items[at(q, "r")].x == 500
+    let r = lay(f, "<div style='display:flex;flex-direction:row-reverse;width:600px'><div style='width:100px'>aa</div><div style='width:100px'>bb</div></div>")
+    assert r.items[at(r, "aa")].x == 500 && r.items[at(r, "bb")].x == 400
+    let c = lay(f, "<div style='display:flex;height:200px;align-items:center'><div style='height:20px'>mid</div></div>")
+    assert c.items[at(c, "mid")].y >= 90
+    let col = lay(f, "<div style='display:flex;flex-direction:column;gap:10px;align-items:center;width:400px'><div style='width:100px'>top</div><div style='width:100px'>bot</div></div>")
+    assert col.items[at(col, "top")].x == 150
+    assert col.items[at(col, "bot")].y > col.items[at(col, "top")].y
+    let g = lay(f, "<div style='display:flex;width:400px'><div style='width:100px;flex-grow:1;background:#f00'>g</div></div>")
+    let wide = false
+    for it in g.items { if it.op == .Rect && it.color == 0xff0000 && it.w == 400 { wide = true } }
+    assert wide
+}
+
+test "grid columns and areas" {
+    let f = sangre.font.load()
+    let p = lay(f, "<div style='display:grid;grid-template-columns:200px 1fr;gap:20px;width:620px'><div>a1</div><div>a2</div><div>a3</div></div>")
+    assert p.items[at(p, "a2")].x == 220
+    assert p.items[at(p, "a1")].y == p.items[at(p, "a2")].y
+    assert p.items[at(p, "a3")].y > p.items[at(p, "a1")].y
+    let q = lay(f, "<style>.g{display:grid;grid-template-columns:100px 1fr;grid-template-areas:'side head' 'side main';width:500px}</style><div class='g'><div style='grid-area:side'>side</div><div style='display:contents'><div style='grid-area:head'>head</div><div style='grid-area:main'>main</div></div></div>")
+    assert q.items[at(q, "side")].x == 0
+    assert q.items[at(q, "head")].x == 100
+    assert q.items[at(q, "main")].x == 100 && q.items[at(q, "main")].y > q.items[at(q, "head")].y
+    let t = sangre.grid.parse_tracks("repeat(3, 1fr)", 16, 800)
+    assert t.len() == 3 && t[0].kind == .Fr
+    let s = lay(f, "<div style='display:grid;grid-template-columns:100px 100px 100px'><div style='grid-column:2'>two</div></div>")
+    assert s.items[at(s, "two")].x == 100
+}
+
+test "positioning, max-width and box-sizing" {
+    let f = sangre.font.load()
+    let p = lay(f, "<div style='position:relative;height:100px;margin-left:50px'><div style='position:absolute;top:10px;left:20px'>abs</div></div><div>after</div>")
+    assert p.items[at(p, "abs")].x == 70 && p.items[at(p, "abs")].y == 10
+    assert p.items[at(p, "after")].y == 100
+    let r = lay(f, "<div style='position:relative;left:15px;top:5px'>rel</div>")
+    assert r.items[at(r, "rel")].x == 15 && r.items[at(r, "rel")].y == 5
+    let x = lay(f, "<div style='position:fixed;right:0;top:0;width:100px'>fix</div>")
+    assert x.items[at(x, "fix")].fixed && x.items[at(x, "fix")].x == 700
+    let m = lay(f, "<div style='max-width:300px;margin:0 auto;background:#00f'>m</div><div style='width:200px;padding:10px;box-sizing:border-box;background:#0f0'>b</div><div style='width:200px;padding:10px;background:#f00'>c</div>")
+    for it in m.items {
+        if it.op == .Rect && it.color == 0x0000ff { assert it.w == 300 && it.x == 250 }
+        if it.op == .Rect && it.color == 0x00ff00 { assert it.w == 200 }
+        if it.op == .Rect && it.color == 0xff0000 { assert it.w == 220 }
+    }
+}
+
+test "calc and media ranges" {
+    assert sangre.css.length("calc(1rem * 2 + (2rem + 1rem) * 2)", 16, 1000) == .Some(.Px { v: 128 })
+    assert sangre.css.length("max(10px, calc(5px*4))", 16, 1000) == .Some(.Px { v: 20 })
+    assert sangre.css.media_ok("(width >= calc(40rem + 10rem))", 1000)
+    assert !sangre.css.media_ok("(width < calc(40rem + 10rem))", 1000)
+    assert sangre.css.media_ok("(width <= 500px) or (width >= 900px)", 1000)
+    assert sangre.css.media_ok("not (width <= 500px)", 1000)
+}
+
+test "truetype glyphs cover latin and symbols" {
+    let f = sangre.font.load()
+    for ch in [0xE1u32, 0xF1, 0xBF, 0x20AC, 0x2192, 0x3A9, 0x416] {
+        assert f.faces[0].index(ch) != 0
+    }
+    let gi = f.faces[0].index(0xF1)
+    let bm = f.faces[0].raster(gi, 20)
+    assert bm.w > 0 && bm.h > 0 && bm.bits.len() == (bm.w * bm.h).to_u64()
+    let ink: u64 = 0
+    for b in bm.bits { if b > 128 { ink += 1 } }
+    assert ink > 10
+    let slot = f.slot(0, 16)
+    assert f.width(slot, "ñandú") > 0
+    let k = sangre.font.Cache.new()
+    let g1 = k.get(f, slot, 65)
+    let g2 = k.get(f, slot, 65)
+    assert g1.off == g2.off
+    assert sangre.ttf.parse(std.bytes.of_str("nope")) is .None
+}
+
+test "woff and woff2 web fonts" {
+    for src in [WOFF, WOFF2] {
+        let sf = sangre.webfont.to_sfnt(b64(src)) ?? []
+        let face = sangre.ttf.parse(move sf) ?? sangre.ttf.Face { data: [] }
+        let gi = face.index(0xE9)
+        assert gi != 0
+        assert face.raster(gi, 16).w > 0
+    }
+    let faces = sangre.css.font_faces("@font-face { font-family: 'Fancy'; font-weight: 700; src: url(a.woff) format('woff'), url(a.woff2) format('woff2') }")
+    assert faces.len() == 1 && faces[0].family == "fancy" && faces[0].url == "a.woff2" && faces[0].bold
+    provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+        let jar = sangre.cookie.Jar {}
+        let lim = sangre.net.Limits {}
+        let doc = sangre.session.load_with("$HOST/font", "GET", "", lim, true, mut jar, "")?
+        let f = sangre.font.load()
+        assert sangre.session.load_fonts(doc, mut f, lim, mut jar) == 1
+        let p = doc.render(f, 800)
+        assert p.items[at(p, "AB")].slot / 128 == 3
+        f.reset()
+        assert f.faces.len() == 3
+    }
+}
+
+test "bench options and summary" {
+    let o = sangre.parse_args(["bench", "urls.txt", "--runs", "3", "--parallel", "4", "--mode", "text"])
+    assert o.err.is_empty() && o.cmd == "bench" && o.runs == 3 && o.parallel == 4 && o.mode == "text"
+    assert !sangre.parse_args(["bench", "u", "--mode", "fast"]).err.is_empty()
+    assert !sangre.parse_args(["bench", "u", "--runs", "0"]).err.is_empty()
+    let urls = sangre.bench.parse_urls("# pages\nhttps://a.org/\n\n  https://b.org/  \n")
+    assert urls.len() == 2 && urls[1] == "https://b.org/"
+    let r = sangre.bench.summarize("https://a.org/", [
+        sangre.bench.Sample { ok: true, time_to_text_ms: .Some(10), peak_rss_kb: 100, bytes_fetched: 5 },
+        sangre.bench.Sample { ok: true, time_to_text_ms: .Some(30), peak_rss_kb: 200, bytes_fetched: 5 },
+        sangre.bench.Sample { ok: true, time_to_text_ms: .Some(20), peak_rss_kb: 150, bytes_fetched: 5 },
+        sangre.bench.Sample { error: "boom" },
+    ])
+    assert r.ok_runs == 3 && r.time_to_text_ms == .Some(20) && r.peak_rss_kb == 200
+    assert r.time_to_render_ms == .None && r.errors.len() == 1
+    let rep = sangre.bench.Report { options: sangre.bench.options(sangre.bench.Config {}), results: [move r] }
+    let js = std.json.encode(rep)
+    assert js.contains("\"schema\":1") && js.contains("\"version\":\"0.2.0\"") && js.contains("\"hardware\"")
+    assert (std.json.decode<sangre.bench.Report>(js) ?? sangre.bench.Report { options: sangre.bench.options(sangre.bench.Config {}) }).results.len() == 1
+    let hw = sangre.bench.Hardware {}
+    sangre.bench.parse_cpuinfo("processor : 0\nmodel name : Fast CPU\nprocessor : 1\n", mut hw)
+    assert hw.cpus == 2 && hw.cpu == "Fast CPU"
+    assert sangre.bench.field_kb("VmHWM:\t  1234 kB\n", "VmHWM:") == 1234
+    let args = sangre.bench.worker_args("https://a.org/", sangre.bench.Config { mode: "text" })
+    let w = sangre.parse_args(args)
+    assert w.err.is_empty() && w.cmd == "bench-worker" && w.mode == "text"
+}
+
+test "bench measures a page" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, http.LiteralLookup, http.Client.Stub(site()) } {
+        let s = sangre.bench.measure("$HOST/pics", "render", 400, 300, sangre.net.Limits {}, true)
+        assert s.ok && s.status == 200 && s.images == 1 && s.bytes_fetched > 0
+        assert s.time_to_text_ms is .Some(_) && s.time_to_render_ms is .Some(_)
+        let t = sangre.bench.measure("$HOST/me", "text", 400, 300, sangre.net.Limits {}, true)
+        assert t.ok && t.text_chars > 0 && t.time_to_render_ms == .None
+        let e = sangre.bench.measure("file:///etc/passwd", "text", 400, 300, sangre.net.Limits {}, true)
+        assert !e.ok && !e.error.is_empty()
+    }
+}

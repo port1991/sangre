@@ -1,0 +1,128 @@
+namespace sangre.img
+
+@derive(Copy, Eq)
+pub enum State { Pending, Ready, Failed }
+
+pub struct Entry {
+    pub url: str
+    pub state: State = .Pending
+    pub w: i64 = 0
+    pub h: i64 = 0
+    /// Intrinsic size before any downscale.
+    pub iw: i64 = 0
+    pub ih: i64 = 0
+    pub rgba: Vec<u8> = []
+    pub alpha: bool = false
+}
+
+pub struct Store {
+    pub entries: Vec<Entry> = []
+    pub used: u64 = 0
+    pub cap: u64 = 16777216
+}
+
+pub const MAX_IMAGES: u64 = 64
+pub const MAX_SIDE: u64 = 1200
+pub const MAX_PIXELS: u64 = 8000000
+
+pub fn decode(bytes: [u8]) -> Option<image.Image> {
+    let caps = image.Caps { max_pixels: MAX_PIXELS }
+    let .Some(h) = image.probe(bytes, caps) else { return .None }
+    match h.format {
+        .Png | .Jpeg | .Gif | .Webp | .Bmp => {},
+        _ => { return .None },
+    }
+    let r = try image.decode(bytes, caps)
+    match move r {
+        .Ok(i) => .Some(sangre.pixlathe.fit(move i, MAX_SIDE)),
+        .Err(_) => .None,
+    }
+}
+
+pub fn Store.find(s: Store, url: str) -> Option<u64> {
+    for k in 0..s.entries.len() {
+        if s.entries[k].url == url { return .Some(k) }
+    }
+    .None
+}
+
+pub fn Store.add(mut s: Store, url: str) -> Option<u64> {
+    if s.find(url) is .Some(k) { return .Some(k) }
+    if s.entries.len() >= MAX_IMAGES { return .None }
+    s.entries.push(Entry { url: sangre.text.own(url) })
+    .Some(s.entries.len() - 1)
+}
+
+/// Decodes bytes into entry k, respecting the memory cap.
+pub fn Store.put(mut s: Store, k: u64, bytes: [u8]) -> bool {
+    let caps = image.Caps { max_pixels: MAX_PIXELS }
+    let .Some(hd) = image.probe(bytes, caps) else {
+        s.entries[k].state = .Failed
+        return false
+    }
+    let .Some(im) = decode(bytes) else {
+        s.entries[k].state = .Failed
+        return false
+    }
+    let size = im.pixels.len()
+    if s.used + size > s.cap {
+        s.entries[k].state = .Failed
+        return false
+    }
+    s.used += size
+    s.entries[k].alpha = sangre.pixlathe.has_alpha(im)
+    s.entries[k].w = im.w.to_i64()
+    s.entries[k].h = im.h.to_i64()
+    s.entries[k].iw = hd.w.to_i64()
+    s.entries[k].ih = hd.h.to_i64()
+    s.entries[k].rgba = move im.pixels
+    s.entries[k].state = .Ready
+    true
+}
+
+
+pub fn Store.drop_all(mut s: Store) {
+    for k in 0..s.entries.len() {
+        if s.entries[k].state == .Ready {
+            s.entries[k].rgba = []
+            s.entries[k].state = .Pending
+        }
+    }
+    s.used = 0
+}
+
+pub fn Store.ready(s: Store) -> u64 {
+    let n: u64 = 0
+    for e in s.entries { if e.state == .Ready { n += 1 } }
+    n
+}
+
+/// Decodes a data: URL body.
+pub fn data_url(u: str) -> Option<Vec<u8>> {
+    if !u.starts_with("data:") { return .None }
+    let .Some(c) = sangre.text.find(u, ",") else { return .None }
+    let meta = sangre.text.lower(u[5..c])
+    if !meta.ends_with(";base64") { return .None }
+    let body = sangre.text.sub(u, c + 1, u.len()).replace("\n", "").replace(" ", "")
+    let r = try std.enc.base64_decode_vec(std.bytes.of_str(body), .Standard)
+    match move r {
+        .Ok(b) => .Some(move b),
+        .Err(_) => .None,
+    }
+}
+
+/// Picks the image source for an <img>.
+pub fn source_of(d: sangre.html.Doc, id: u64) -> str {
+    let src = d.attr_or(id, "src").trim()
+    let lazy = d.attr_or(id, "data-src").trim()
+    if !lazy.is_empty() && (src.is_empty() || src.starts_with("data:")) { return lazy }
+    if src.is_empty() {
+        let set = d.attr_or(id, "srcset")
+        let first = sangre.text.split(set, ",")
+        if !first.is_empty() {
+            let ws = sangre.text.words(first[0])
+            if !ws.is_empty() { return ws[0].clone() }
+        }
+    }
+    src
+}

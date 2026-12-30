@@ -111,7 +111,7 @@ test "css values and sheets" {
 
 test "cascade and inheritance" {
     let doc = sangre.doc.from_html("https://example.org/", 200, "<style>:root { --brand: #123456 } p { color: red } .a { color: blue } #b { color: green } .wrap { color: var(--brand); font-size: 20px } .hide { display: none }</style><div class='wrap'><span>x</span></div><p class='a'>1</p><p id='b' class='a'>2</p><p style='color: #000000'>3</p><p class='hide'>4</p>")
-    let st = sangre.style.compute(doc.dom, doc.sheet(1000))
+    let st = sangre.style.compute(doc.dom, doc.sheet(1000), [])
     let ps = doc.dom.find_all("p")
     let sp = doc.dom.first("span") ?? 0
     assert st.styles[sp].color == 0x123456
@@ -142,7 +142,7 @@ test "layout stacks blocks and wraps text" {
     assert p.items[b].y > p.items[a].y
     assert p.items[z].y > p.items[b].y
     assert find_text(p, "secret") == .None
-    assert p.hit(p.items[a].x + 2, p.items[a].y + 2) != 0
+    assert p.hit_view(p.items[a].x + 2, p.items[a].y + 2, 0) != 0
 }
 
 test "layout flex and tables" {

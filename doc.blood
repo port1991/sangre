@@ -28,6 +28,8 @@ pub struct Document {
     pub dom: sangre.html.Doc
     pub title: str = ""
     pub css: Vec<str> = []
+    pub css_urls: Vec<str> = []
+    pub images: sangre.img.Store = sangre.img.Store {}
 }
 
 pub fn from_html(url: str, status: u16, move html: str) -> Document {
@@ -338,10 +340,82 @@ pub fn Document.sheet(doc: Document, vw: i64) -> sangre.css.Sheet {
     sh
 }
 
+pub fn Document.image_url(doc: Document, id: u64) -> str {
+    let src = sangre.img.source_of(doc.dom, id)
+    if src.is_empty() || src == "sangre:logo" { return "" }
+    if src.starts_with("data:") { return src }
+    let u = sangre.url.resolve(doc.base, src)
+    if sangre.url.is_web(u) { u } else { "" }
+}
+
+/// Registers every <img> on the page in the image store.
+pub fn Document.collect_images(mut doc: Document) {
+    for id in doc.dom.find_all("img") {
+        let u = doc.image_url(id)
+        if u.is_empty() { continue }
+        let path = sangre.text.lower(sangre.text.sub(u, 0, sangre.text.find(u, "?") ?? u.len()))
+        if path.ends_with(".svg") || u.starts_with("data:image/svg") { continue }
+        let _ = doc.images.add(u)
+    }
+}
+
 pub fn Document.render(doc: Document, f: sangre.font.Fonts, width: i64) -> sangre.layout.Page {
     let sh = doc.sheet(width)
-    let st = sangre.style.compute(doc.dom, sh)
-    sangre.layout.layout(doc.dom, st, f, width)
+    let fams: Vec<str> = []
+    for k in 3..f.names.len() { fams.push(f.names[k].clone()) }
+    let st = sangre.style.compute(doc.dom, sh, fams)
+    if !doc.images.entries.is_empty() {
+        for id in doc.dom.find_all("img") {
+            let u = doc.image_url(id)
+            if u.is_empty() { continue }
+            if doc.images.find(u) is .Some(k) {
+                let e = doc.images.entries[k]
+                let s = st.styles[id]
+                if e.state == .Ready {
+                    st.styles[id].img = k + 1
+                    st.styles[id].img_w = e.iw
+                    st.styles[id].img_h = e.ih
+                } else if e.state == .Pending {
+                    // Reserve space for images that declare their size.
+                    if s.width is .Px { v: pw } {
+                        if s.height is .Px { v: ph } {
+                            if pw > 1 && ph > 1 {
+                                st.styles[id].img = k + 1
+                                st.styles[id].img_w = pw
+                                st.styles[id].img_h = ph
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let p = sangre.layout.layout(doc.dom, st, f, width)
+    if !doc.images.entries.is_empty() {
+        for id in doc.dom.find_all("img") {
+            if st.styles[id].display != .None && !st.styles[id].hidden { p.imgs.push(id) }
+        }
+    }
+    p
+}
+
+/// Web fonts declared by this page, with absolute URLs.
+pub fn Document.font_faces(doc: Document) -> Vec<sangre.css.FontFace> {
+    let out: Vec<sangre.css.FontFace> = []
+    for k in 0..doc.css.len() {
+        let base = if k < doc.css_urls.len() { doc.css_urls[k] } else { doc.base }
+        for ff in sangre.css.font_faces(doc.css[k]) {
+            let u = if ff.url.starts_with("data:") { ff.url.clone() } else { sangre.url.resolve(base, ff.url) }
+            out.push(sangre.css.FontFace { family: ff.family.clone(), url: move u, bold: ff.bold })
+        }
+    }
+    for s in doc.dom.find_all("style") {
+        for ff in sangre.css.font_faces(doc.dom.text_of(s)) {
+            let u = if ff.url.starts_with("data:") { ff.url.clone() } else { sangre.url.resolve(doc.base, ff.url) }
+            out.push(sangre.css.FontFace { family: ff.family.clone(), url: move u, bold: ff.bold })
+        }
+    }
+    out
 }
 
 /// Picks the subtree most likely to hold the article body.
