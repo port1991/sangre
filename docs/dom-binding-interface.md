@@ -1,6 +1,7 @@
 # Sangre DOM binding interface
 
-Status: agreed with sangre-js. Nothing here is implemented in Sangre 0.3.
+Status: agreed with sangre-js and implemented in Sangre behind the `--js` flag,
+which is off by default. Sangre pins sangre-js at commit `84d5042`.
 
 This file defines the boundary between the Sangre browser and its JavaScript
 engine, [port1991/sangre-js](https://github.com/port1991/sangre-js). The engine's
@@ -83,7 +84,17 @@ pub enum HostError {
 }
 ```
 
-The engine maps these to the matching JavaScript `DOMException` or `TypeError`.
+The engine maps these to JavaScript `Error` objects named after DOMExceptions:
+
+| HostError | Error name |
+| --- | --- |
+| `Stale` | `InvalidStateError` |
+| `NotFound` | `NotFoundError` |
+| `Hierarchy` | `HierarchyRequestError` |
+| `InvalidSelector` | `SyntaxError` |
+| `InvalidName` | `InvalidCharacterError` |
+| `Refused` | `NotAllowedError` |
+| `Limit` | `QuotaExceededError` |
 
 ## What Sangre exposes to the engine: `Host`
 
@@ -188,21 +199,23 @@ not need to report it back.
 ### Notes for Sangre 0.3
 
 The signatures above are unchanged. Sangre 0.3 adds rendering features that
-these calls will observe once the binding is implemented:
+these calls observe:
 
 - Inline SVG elements are ordinary `NodeKind.Element` nodes. Sangre's HTML
   parser stores tag and attribute names in lowercase, so `viewBox` is stored
-  as `viewbox` and `linearGradient` as `lineargradient`. The binding should
-  restore the SVG spelling when it reports these names to script.
-- `computed_style` can report the properties added in 0.3: `background-image`,
+  as `viewbox` and `linearGradient` as `lineargradient`. The binding reports
+  the lowercase names for now.
+- `computed_style` reports most of the properties added in 0.3: `background-image`,
   `background-size`, `background-position`, `background-repeat`,
   `grid-template-rows`, `grid-row`, `grid-auto-rows`, `transform`,
   `aspect-ratio`, `border-radius`, `fill` and `stroke`. Background images are
-  reported with absolute URLs.
+  reported with absolute URLs. `grid-template-rows` and `grid-auto-rows`
+  currently fall back to the inline style.
 - `metrics` for sticky and transformed elements includes their current offset.
 - `computed_style` can also report `border-spacing`, `border-collapse`,
   `table-layout`, `word-spacing`, `vertical-align`, `direction` and
   `object-fit`. Each border side has its own width and color.
+  `vertical-align` currently falls back to the inline style.
 - `::before` and `::after` content is generated during styling and is not part
   of the DOM tree.
 
@@ -223,13 +236,14 @@ pub struct ListenerOpts {
 ```
 
 Listener functions stay inside the engine. Sangre only records counts per
-node and event type.
+node and event type. Listeners added to `window` are stored on the document
+node, so `window` and `document` share one listener list.
 
 Inline `on*` handler attributes, such as `onclick`, are compiled lazily by the
 engine when an event of that type is dispatched. The engine reads the
 attribute with `Host.attr`. When deciding whether to dispatch an event, Sangre
 counts a node that has an `on<type>` attribute as having a listener for that
-event type, even if `listener_added` was never called for it. Sangre starts dispatch with `Engine.dispatch_event`.
+event type, even if `listener_added` was never called for it. Sangre starts dispatch with `Realm.dispatch_event`.
 `EventTarget.dispatchEvent` called from script is handled entirely inside the
 engine, using `Host.parent` to walk the path.
 
@@ -271,6 +285,9 @@ pub enum FetchResult {
 `set_timer`, `request_frame` and `fetch` only record the work and return.
 When a timer is due or a request finishes, Sangre queues a `Task` on the realm.
 
+The engine's `fetch` ignores request headers and the `credentials` option for
+now, so `Request.headers` arrives empty and `credentials` keeps its default.
+
 Sangre enforces network policy: http and https only, the session's
 `Limits`, the private-address block, the page's cookie jar, same-origin and
 CORS checks, and a cap on requests in flight. `Set-Cookie` headers are never
@@ -295,7 +312,13 @@ pub enum Level { Log, Info, Warn, Error, Debug }
 `navigate` records the request; Sangre performs it after the current engine
 call returns. `cookie` never exposes `HttpOnly` cookies.
 
-## What the engine exposes to Sangre: `Engine`
+## What the engine exposes to Sangre: `Realm`
+
+There is no `trait Engine`, because Blood 0.0.26 rejects generic methods in
+traits. The engine API is a set of methods on `struct Realm`. Sangre creates a
+realm with `Realm.create_realm(mut host, RealmConfig { url, limits })` and calls
+it as `realm.eval(mut host, source, origin)`. In the signatures below, the
+`sangre_js.binding.` prefix on shared types is left out.
 
 ```blood
 @derive(Copy)
@@ -382,36 +405,42 @@ pub struct HeapStats {
     pub collections: u64
 }
 
-pub trait Engine {
-    /// Creates a realm for one page and installs window, document and console.
-    fn create_realm<H: Host>(mut host: H, move cfg: RealmConfig) -> Self from {}
+// namespace sangre_js
 
-    /// Runs a classic script. Does not run microtasks.
-    fn eval<H: Host>(mut r: Self, mut host: H, source: str, origin: str) -> Completion
+/// One realm: one page's JavaScript state.
+pub struct Realm { pub it: Interp = Interp.new() }
 
-    /// Drains the microtask queue. Returns uncaught errors.
-    fn run_microtasks<H: Host>(mut r: Self, mut host: H) -> Vec<Exception>
+/// Creates a realm for one page and installs window, document and console.
+pub fn Realm.create_realm<H: Host>(mut host: H, cfg: RealmConfig) -> Realm
 
-    /// Adds a task to the realm's queue. Runs no JavaScript.
-    fn queue_task(mut r: Self, move t: Task) fails { HostError }
+/// Runs a classic script. Does not run microtasks.
+pub fn Realm.eval<H: Host>(mut r: Realm, mut host: H, source: str, origin: str) -> Completion
 
-    /// Runs at most one queued task, then drains microtasks.
-    fn run_task<H: Host>(mut r: Self, mut host: H) -> TaskRun
+/// Drains the microtask queue. Returns uncaught errors.
+pub fn Realm.run_microtasks<H: Host>(mut r: Realm, mut host: H) -> Vec<Exception>
 
-    /// Dispatches an event synchronously along the node's path.
-    fn dispatch_event<H: Host>(mut r: Self, mut host: H, target: NodeId, event: Event) -> Dispatched
+/// Adds a task to the realm's queue. Runs no JavaScript.
+pub fn Realm.queue_task(mut r: Realm, t: Task) fails { HostError }
 
-    /// Sangre destroyed these nodes. The engine drops their wrappers and listeners.
-    fn nodes_destroyed(mut r: Self, nodes: [NodeId])
+/// Runs at most one queued task, then drains microtasks.
+pub fn Realm.run_task<H: Host>(mut r: Realm, mut host: H) -> TaskRun
 
-    /// Sangre will not call this callback again.
-    fn release_callback(mut r: Self, cb: CallbackId)
+/// Dispatches an event synchronously along the node's path.
+pub fn Realm.dispatch_event<H: Host>(mut r: Realm, mut host: H, target: NodeId, event: Event) -> Dispatched
 
-    fn set_limits(mut r: Self, limits: Limits)
-    fn heap_stats(r: Self) -> HeapStats
-    /// Runs a full collection now. Returns wrappers the engine dropped.
-    fn collect<H: Host>(mut r: Self, host: H) -> Collected
-}
+/// Sangre destroyed these nodes. The engine drops their wrappers and listeners.
+pub fn Realm.nodes_destroyed(mut r: Realm, nodes: [NodeId])
+
+/// Sangre will not call this callback again.
+pub fn Realm.release_callback(mut r: Realm, cb: CallbackId)
+
+pub fn Realm.set_limits(mut r: Realm, limits: Limits)
+pub fn Realm.heap_stats(r: Realm) -> HeapStats
+/// Runs a full collection now. Returns wrappers the engine dropped.
+pub fn Realm.collect<H: Host>(mut r: Realm, host: H) -> Collected
+
+/// Console output collected by the realm.
+pub fn Realm.output(r: Realm) -> Vec<str>
 
 pub struct Collected {
     pub freed_bytes: u64
@@ -448,7 +477,9 @@ live object, a `CallbackId`-style rooted handle can be added.
   listeners. Any JavaScript object that still holds the old id fails with
   `Stale` on use.
 - Before the collector exists, `collect` may do nothing and return zero, but
-  the signature and `nodes_destroyed` are in place from the start.
+  the signature and `nodes_destroyed` are in place from the start. In the
+  pinned engine, `collect` is a stub that frees nothing, `heap_stats.used_bytes`
+  is 0, and memory limits are not enforced yet. Step limits do stop execution.
 - Going over `heap_bytes` triggers a collection. If the heap is still over the
   limit, the running task ends with `Aborted`.
 
@@ -470,6 +501,27 @@ each classic script in document order, then dispatches `DOMContentLoaded` and
 Headless and MCP modes run the loop until the queue is empty and no request is
 in flight, or until a fixed time budget runs out. Repeating timers do not keep
 that loop alive.
+
+## The Sangre implementation
+
+- `sangre.dom` ([dom.blood](../dom.blood)) wraps `sangre.html.Doc` with
+  generations, detached subtrees and dirty tracking. `sangre.js.Host`
+  ([js_host.blood](../js_host.blood)) implements `Host`, and `sangre.js.Page`
+  ([js.blood](../js.blood)) drives the realm.
+- Inline classic scripts run with `eval` and `run_microtasks`. External scripts
+  and scripts inserted later run as `Task.Script`. `defer` and `async` scripts
+  run after the other scripts. Module scripts are skipped.
+- Each script, event and task gets 10,000,000 steps, and a page load gets
+  60,000,000 in total. In the pinned engine, `eval` reports an exceeded step
+  limit as a thrown `RangeError` and `run_task` drops it for `Task.Script`, so
+  Sangre checks the step counter and reports `Aborted`. `dispatch_event` does
+  not reset the step counter, so Sangre resets it first.
+- After each engine call, Sangre destroys detached subtrees that no wrapper
+  refers to and calls `nodes_destroyed`.
+- `console.log` reaches `Host.console` and is also kept by `Realm.output()`.
+  Sangre adds script errors to the same log.
+- `fetch` is limited to same-origin `GET` and `POST`.
+- Headless mode runs pending work on a virtual clock for up to one second.
 
 ## Answers to the questions in sangre-js docs/DESIGN.md
 

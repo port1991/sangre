@@ -6,6 +6,8 @@ pub struct Limits {
     pub max_bytes: u64 = 4194304
     pub max_redirects: u64 = 8
     pub allow_private: bool = false
+    /// Runs page scripts with sangre-js.
+    pub js: bool = false
 }
 
 pub struct Fetched {

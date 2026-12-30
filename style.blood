@@ -1214,22 +1214,25 @@ pub fn compute(d: sangre.html.Doc, author: sangre.css.Sheet, fams: Vec<str>) -> 
     // Open scopes of custom properties, so a subtree's variables do not leak.
     let scopes: Vec<Scope> = []
     let in_svg: Vec<bool> = Vec.filled(d.nodes.len(), false)
-    let styles: Vec<Style> = Vec.with_capacity(d.nodes.len())
-    styles.push(Style { display: .Block })
-    for id in 1..d.nodes.len() {
+    let order: Vec<u64> = if d.dynamic { d.order() } else { [] }
+    let styles: Vec<Style> = if d.dynamic { Vec.filled(d.nodes.len(), Style { display: .None }) } else { Vec.with_capacity(d.nodes.len()) }
+    if d.dynamic { styles[0] = Style { display: .Block } } else { styles.push(Style { display: .Block }) }
+    let total_steps = if d.dynamic { order.len() } else { d.nodes.len() - 1 }
+    for step in 0..total_steps {
+        let id = if d.dynamic { order[step] } else { step + 1 }
         let nd = d.nodes[id]
         let parent = styles[nd.parent]
         in_svg[id] = in_svg[nd.parent] || d.nodes[nd.parent].tag == "svg"
         if nd.kind != .Element {
             let t = inherit(parent)
             if parent.display == .Inline || parent.display == .InlineBlock { t.bg = parent.bg }
-            styles.push(t)
+            if d.dynamic { styles[id] = t } else { styles.push(t) }
             continue
         }
         if parent.display == .None {
             let s = inherit(parent)
             s.display = .None
-            styles.push(s)
+            if d.dynamic { styles[id] = s } else { styles.push(s) }
             continue
         }
         while !scopes.is_empty() && !inside(d, id, scopes[scopes.len() - 1].node) {
@@ -1278,7 +1281,7 @@ pub fn compute(d: sangre.html.Doc, author: sangre.css.Sheet, fams: Vec<str>) -> 
                     if !v.is_empty() { apply(mut s, dc.prop, v, parent, vw) }
                 }
             }
-            styles.push(s)
+            if d.dynamic { styles[id] = s } else { styles.push(s) }
             continue
         }
         // Font size first so em units resolve against the element's own size.
@@ -1372,7 +1375,7 @@ pub fn compute(d: sangre.html.Doc, author: sangre.css.Sheet, fams: Vec<str>) -> 
                 }
             }
         }
-        styles.push(s)
+        if d.dynamic { styles[id] = s } else { styles.push(s) }
     }
     Styled { styles: move styles, grids: move grids, areas: move areas, bgs: move bgs, gens: move gens }
 }

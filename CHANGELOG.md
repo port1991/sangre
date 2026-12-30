@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `--js` runs page JavaScript with sangre-js. It is off by default.
+- `sangre console URL`, and the `console` and `select` agent tools and
+  selector clicks when `--js` is on.
+
 ## 0.3.0 - 2026-12-29
 
 ### Added

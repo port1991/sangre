@@ -1,0 +1,370 @@
+namespace sangre.dom
+
+/// Per-slot bookkeeping for a node that scripts can reach.
+@derive(Copy)
+pub struct Slot {
+    pub generation: u32 = 0
+    pub alive: bool = true
+    pub attached: bool = true
+    pub fragment: bool = false
+    /// Scripts that already ran or must never run.
+    pub started: bool = false
+}
+
+pub const MAX_NODES: u64 = 200000
+
+/// A mutable document tree with generation-checked slots.
+pub struct Tree {
+    pub doc: sangre.doc.Document
+    pub slots: Vec<Slot> = []
+    pub free: Vec<u64> = []
+    /// Roots of detached subtrees.
+    pub loose: Vec<u64> = []
+    /// Scripts inserted into the document that still have to run.
+    pub pending: Vec<u64> = []
+    pub dirty: sangre_js.binding.Dirty = .None
+    pub dirty_nodes: Vec<u64> = []
+    /// Bumped by every mutation, so views know to redraw.
+    pub revision: u64 = 0
+}
+
+pub fn Tree.new(move doc: sangre.doc.Document) -> Tree {
+    let t = Tree { doc: move doc }
+    t.doc.dom.dynamic = true
+    for _ in 0..t.doc.dom.nodes.len() { t.slots.push(Slot {}) }
+    t.normalize()
+    t
+}
+
+pub fn Tree.id(t: Tree, i: u64) -> sangre_js.binding.NodeId {
+    sangre_js.binding.NodeId { index: i.to_u32(), generation: t.slots[i].generation }
+}
+
+pub fn Tree.alive(t: Tree, n: sangre_js.binding.NodeId) -> bool {
+    let i = n.index.to_u64()
+    i < t.slots.len() && t.slots[i].alive && t.slots[i].generation == n.generation
+}
+
+pub fn Tree.slot(t: Tree, n: sangre_js.binding.NodeId) -> u64 fails { sangre_js.binding.HostError } {
+    if !t.alive(n) { fail .Stale { node: n } }
+    n.index.to_u64()
+}
+
+pub fn Tree.connected(t: Tree, i: u64) -> bool {
+    let c = i
+    while c != 0 {
+        if !t.slots[c].attached { return false }
+        c = t.doc.dom.nodes[c].parent
+    }
+    true
+}
+
+pub fn Tree.inside(t: Tree, i: u64, root: u64) -> bool {
+    let c = i
+    loop {
+        if c == root { return true }
+        if c == 0 || !t.slots[c].attached { return false }
+        c = t.doc.dom.nodes[c].parent
+    }
+}
+
+pub fn Tree.touch(mut t: Tree, i: u64, level: sangre_js.binding.Dirty) {
+    if rank(level) > rank(t.dirty) { t.dirty = level }
+    if t.dirty_nodes.len() < 256 { t.dirty_nodes.push(i) }
+    t.revision += 1
+}
+
+priv fn rank(l: sangre_js.binding.Dirty) -> u64 {
+    match l {
+        .None => 0,
+        .Paint => 1,
+        .Layout => 2,
+        .Style => 3,
+    }
+}
+
+pub fn Tree.clean(mut t: Tree) {
+    t.dirty = .None
+    t.dirty_nodes.clear()
+}
+
+pub fn Tree.alloc(mut t: Tree, move node: sangre.html.Node) -> u64 {
+    if !t.free.is_empty() {
+        let i = t.free.pop() ?? 0
+        t.doc.dom.nodes[i] = move node
+        t.slots[i] = Slot { generation: t.slots[i].generation, attached: false }
+        return i
+    }
+    t.doc.dom.nodes.push(move node)
+    t.slots.push(Slot { attached: false })
+    t.doc.dom.nodes.len() - 1
+}
+
+pub fn Tree.element(mut t: Tree, tag: str) -> u64 {
+    t.alloc(sangre.html.Node { kind: .Element, tag: sangre.text.own(tag) })
+}
+
+pub fn Tree.text(mut t: Tree, s: str) -> u64 {
+    t.alloc(sangre.html.Node { kind: .Text, text: sangre.text.own(s) })
+}
+
+pub fn Tree.detach(mut t: Tree, c: u64) {
+    if c == 0 || !t.slots[c].attached { return }
+    let p = t.doc.dom.nodes[c].parent
+    t.doc.dom.nodes[p].children.retain { x => x != c }
+    t.doc.dom.nodes[c].parent = 0
+    t.slots[c].attached = false
+    t.loose.push(c)
+}
+
+pub fn Tree.attach(mut t: Tree, p: u64, c: u64, at: u64) {
+    t.detach(c)
+    t.doc.dom.nodes[c].parent = p
+    t.slots[c].attached = true
+    t.doc.dom.nodes[p].children.insert_copy(at, c) ?? t.doc.dom.nodes[p].children.push(c)
+}
+
+pub fn Tree.append(mut t: Tree, p: u64, c: u64) {
+    t.detach(c)
+    t.attach(p, c, t.doc.dom.nodes[p].children.len())
+}
+
+pub fn Tree.clear_children(mut t: Tree, p: u64) {
+    let kids = t.doc.dom.nodes[p].children.clone()
+    for c in kids {
+        t.doc.dom.nodes[c].parent = 0
+        t.slots[c].attached = false
+        t.loose.push(c)
+    }
+    t.doc.dom.nodes[p].children.clear()
+}
+
+/// The node and its descendants in document order.
+pub fn Tree.subtree(t: Tree, root: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let stack: Vec<u64> = [root]
+    while !stack.is_empty() {
+        let n = stack.pop() ?? 0
+        out.push(n)
+        let m = t.doc.dom.nodes[n].children.len()
+        while m > 0 {
+            m -= 1
+            stack.push(t.doc.dom.nodes[n].children[m])
+        }
+    }
+    out
+}
+
+/// Records scripts in a subtree that just became connected.
+pub fn Tree.notice_scripts(mut t: Tree, root: u64) {
+    if !t.connected(root) { return }
+    for n in t.subtree(root) {
+        if t.doc.dom.nodes[n].tag == "script" && !t.slots[n].started {
+            t.slots[n].started = true
+            t.pending.push(n)
+        }
+    }
+}
+
+pub fn Tree.duplicate(mut t: Tree, i: u64, deep: bool) -> u64 {
+    let node = sangre.html.Node { kind: t.doc.dom.nodes[i].kind, tag: t.doc.dom.nodes[i].tag.clone(), text: t.doc.dom.nodes[i].text.clone(), attrs: t.doc.dom.nodes[i].attrs.clone() }
+    let c = t.alloc(move node)
+    t.slots[c].fragment = t.slots[i].fragment
+    t.slots[c].started = t.slots[i].started
+    if deep {
+        let kids = t.doc.dom.nodes[i].children.clone()
+        for k in kids {
+            let kc = t.duplicate(k, true)
+            t.append(c, kc)
+        }
+    }
+    c
+}
+
+priv fn Tree.import(mut t: Tree, src: sangre.html.Doc, i: u64) -> u64 {
+    let node = sangre.html.Node { kind: src.nodes[i].kind, tag: src.nodes[i].tag.clone(), text: src.nodes[i].text.clone(), attrs: src.nodes[i].attrs.clone() }
+    let c = t.alloc(move node)
+    if src.nodes[i].tag == "script" { t.slots[c].started = true }
+    for k in src.nodes[i].children {
+        let kc = t.import(src, k)
+        t.append(c, kc)
+    }
+    c
+}
+
+/// Replaces the children of p with parsed markup. Scripts in it never run.
+pub fn Tree.set_html(mut t: Tree, p: u64, html: str) {
+    t.clear_children(p)
+    let tag = t.doc.dom.nodes[p].tag.clone()
+    if tag == "script" || tag == "style" || tag == "textarea" || tag == "title" {
+        if !html.is_empty() {
+            let x = t.text(html)
+            t.append(p, x)
+        }
+        return
+    }
+    let src = sangre.html.parse(html)
+    for k in src.nodes[0].children {
+        let c = t.import(src, k)
+        t.append(p, c)
+    }
+}
+
+/// Destroys a detached subtree and returns the old handles.
+pub fn Tree.destroy(mut t: Tree, root: u64) -> Vec<sangre_js.binding.NodeId> {
+    let out: Vec<sangre_js.binding.NodeId> = []
+    if root == 0 || t.slots[root].attached || !t.slots[root].alive { return out }
+    for n in t.subtree(root) {
+        out.push(t.id(n))
+        t.slots[n] = Slot { generation: t.slots[n].generation + 1, alive: false, attached: false }
+        t.doc.dom.nodes[n] = sangre.html.Node { kind: .Text }
+        t.free.push(n)
+    }
+    out
+}
+
+/// Gives the document an html, head and body when the markup left them out.
+priv fn Tree.normalize(mut t: Tree) {
+    let html: u64 = 0
+    for c in t.doc.dom.nodes[0].children {
+        if t.doc.dom.nodes[c].tag == "html" { html = c }
+    }
+    if html == 0 {
+        let kids = t.doc.dom.nodes[0].children.clone()
+        html = t.element("html")
+        t.doc.dom.nodes[0].children.clear()
+        t.attach(0, html, 0)
+        for c in kids {
+            t.doc.dom.nodes[c].parent = html
+            t.doc.dom.nodes[html].children.push(c)
+        }
+    }
+    let head: u64 = 0
+    let body: u64 = 0
+    for c in t.doc.dom.nodes[html].children {
+        if t.doc.dom.nodes[c].tag == "head" && head == 0 { head = c }
+        if t.doc.dom.nodes[c].tag == "body" && body == 0 { body = c }
+    }
+    if head == 0 {
+        head = t.element("head")
+        t.attach(html, head, 0)
+    }
+    if body == 0 {
+        body = t.element("body")
+        let kids = t.doc.dom.nodes[html].children.clone()
+        t.doc.dom.nodes[html].children.clear()
+        t.doc.dom.nodes[html].children.push(head)
+        let seen_body = false
+        for c in kids {
+            if c == head { continue }
+            let tag = t.doc.dom.nodes[c].tag.clone()
+            let headish = match tag {
+                "title" | "meta" | "link" | "base" | "style" => true,
+                "script" => !seen_body,
+                _ => false,
+            }
+            let blank = t.doc.dom.nodes[c].kind == .Text && t.doc.dom.nodes[c].text.trim().is_empty()
+            if !seen_body && (headish || blank) {
+                t.doc.dom.nodes[c].parent = head
+                t.doc.dom.nodes[head].children.push(c)
+            } else {
+                seen_body = true
+                t.doc.dom.nodes[c].parent = body
+                t.doc.dom.nodes[body].children.push(c)
+            }
+        }
+        t.append(html, body)
+    }
+}
+
+pub fn valid_name(s: str) -> bool {
+    if s.is_empty() { return false }
+    let b0 = s.byte(0)
+    if !(sangre.text.is_alpha(b0) || b0 == '_' || b0 == ':' || b0 >= 128) { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if sangre.text.is_space(b) || b == '/' || b == '>' || b == '<' || b == '=' || b == '"' || b == '\'' { return false }
+    }
+    true
+}
+
+pub fn selectors(src: str) -> Vec<sangre.css.Selector> fails { sangre_js.binding.HostError } {
+    let out: Vec<sangre.css.Selector> = []
+    for part in sangre.css.split_list(src) {
+        let .Some(s) = sangre.css.parse_selector(part) else { fail .InvalidSelector { selector: sangre.text.own(src) } }
+        out.push(move s)
+    }
+    if out.is_empty() { fail .InvalidSelector { selector: sangre.text.own(src) } }
+    out
+}
+
+pub fn any_match(d: sangre.html.Doc, i: u64, sels: Vec<sangre.css.Selector>) -> bool {
+    for s in sels {
+        if sangre.css.matches(d, i, s) { return true }
+    }
+    false
+}
+
+pub fn Tree.find_id(t: Tree, id: str) -> Option<u64> {
+    if id.is_empty() { return .None }
+    for i in t.doc.dom.order() {
+        for a in t.doc.dom.nodes[i].attrs {
+            if a.name == "id" && a.value == id { return .Some(i) }
+        }
+    }
+    .None
+}
+
+pub fn Tree.query(t: Tree, root: u64, src: str, first_only: bool) -> Vec<u64> fails { sangre_js.binding.HostError } {
+    let sels = selectors(src)?
+    let out: Vec<u64> = []
+    for i in t.subtree(root) {
+        if i == root || t.doc.dom.nodes[i].kind != .Element { continue }
+        if any_match(t.doc.dom, i, sels) {
+            out.push(i)
+            if first_only { break }
+        }
+    }
+    out
+}
+
+pub fn serialize(d: sangre.html.Doc, i: u64, mut out: str) {
+    let nd = d.nodes[i]
+    if nd.kind == .Text {
+        let pt = d.nodes[nd.parent].tag
+        if pt == "script" || pt == "style" { out.push(nd.text) } else { out.push(sangre.text.escape_html(nd.text)) }
+        return
+    }
+    if nd.kind == .Root || nd.tag == "#fragment" {
+        for c in nd.children { serialize(d, c, mut out) }
+        return
+    }
+    out.push("<${nd.tag}")
+    for a in nd.attrs { out.push(" ${a.name}=\"${sangre.text.escape_html(a.value)}\"") }
+    out.push(">")
+    if sangre.html.is_void(nd.tag) { return }
+    for c in nd.children { serialize(d, c, mut out) }
+    out.push("</${nd.tag}>")
+}
+
+pub fn inline_get(d: sangre.html.Doc, i: u64, prop: str) -> str {
+    let v = ""
+    for dc in sangre.css.parse_decls(d.attr_or(i, "style")) {
+        if dc.prop == prop { v = dc.value.clone() }
+    }
+    v
+}
+
+pub fn inline_set(mut d: sangre.html.Doc, i: u64, prop: str, value: str) {
+    let out = ""
+    for dc in sangre.css.parse_decls(d.attr_or(i, "style")) {
+        if dc.prop == prop { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push("${dc.prop}: ${dc.value}${if dc.important { " !important" } else { "" }};")
+    }
+    if !value.trim().is_empty() {
+        if !out.is_empty() { out.push(" ") }
+        out.push("$prop: ${value.trim()};")
+    }
+    d.set_attr(i, "style", out)
+}

@@ -154,7 +154,18 @@ pub fn App.go(mut a: App, url: str, method: str, body: str) needs { http.Client,
         .Ok(d) => {
             let doc = move d
             if a.media { doc.collect_images() }
-            a.show(move doc, frag)
+            if a.limits.js {
+                a.store.visit(doc.url, doc.title)
+                a.tabs[a.cur].session.push(move doc)
+                a.start_js()
+                a.tabs[a.cur].scroll = 0
+                a.tabs[a.cur].reader = false
+                a.relayout()
+                a.sync_address()
+                if !frag.is_empty() { a.jump(frag) }
+            } else {
+                a.show(move doc, frag)
+            }
             let _ = a.load_media()
         },
         .Err(e) => a.show(sangre.doc.from_html(url, 0, sangre.pages.error(url, e.message())), ""),
@@ -248,7 +259,73 @@ pub fn App.click(mut a: App, x: i64, y: i64) needs { http.Client, http.HostLooku
     a.focus = .Page
     let node = a.tabs[a.cur].page.hit_view(x, y - TOP, a.tabs[a.cur].scroll)
     if node == 0 { return }
+    if a.tabs[a.cur].session.has_js() && !a.tabs[a.cur].reader {
+        let t = a.cur
+        a.tabs[t].session.js[0].host.scroll = a.tabs[t].scroll
+        a.tabs[t].session.jar = a.jar.clone()
+        let prevented = a.tabs[t].session.js_click(node, x, y - TOP)
+        a.jar = a.tabs[t].session.jar.clone()
+        if a.after_js() || prevented { return }
+    }
     a.activate(node)
+}
+
+priv fn App.start_js(mut a: App) needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
+    let t = a.cur
+    let vh = a.view_h()
+    a.tabs[t].session.jar = a.jar.clone()
+    a.tabs[t].session.run_scripts(a.w, vh)
+    a.jar = a.tabs[t].session.jar.clone()
+    if a.media {
+        let at = a.tabs[t].session.at
+        a.tabs[t].session.history[at].collect_images()
+    }
+}
+
+/// Redraws after script changes and follows script navigation. True if it navigated.
+priv fn App.after_js(mut a: App) -> bool needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
+    let t = a.cur
+    let nav = a.tabs[t].session.js_nav()
+    if !nav.is_empty() {
+        a.go(nav, "GET", "")
+        return true
+    }
+    if a.tabs[t].session.js_changed() {
+        if a.media {
+            let at = a.tabs[t].session.at
+            a.tabs[t].session.history[at].collect_images()
+        }
+        a.relayout()
+    }
+    false
+}
+
+/// Runs due timers of the current page. True if the page changed.
+pub fn App.tick(mut a: App) -> bool needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
+    let t = a.cur
+    if !a.tabs[t].session.has_js() || !a.tabs[t].session.js[0].busy() { return false }
+    a.tabs[t].session.jar = a.jar.clone()
+    a.tabs[t].session.js_tick()
+    a.jar = a.tabs[t].session.jar.clone()
+    let nav = a.tabs[t].session.js_nav()
+    if !nav.is_empty() {
+        a.go(nav, "GET", "")
+        return true
+    }
+    if a.tabs[t].session.js_changed() {
+        a.relayout()
+        return true
+    }
+    false
+}
+
+priv fn App.js_event(mut a: App, node: u64, e: sangre_js.binding.Event) -> bool needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
+    let t = a.cur
+    if !a.tabs[t].session.has_js() || a.tabs[t].reader { return false }
+    a.tabs[t].session.jar = a.jar.clone()
+    let prevented = a.tabs[t].session.js_event(node, e)
+    a.jar = a.tabs[t].session.jar.clone()
+    a.after_js() || prevented
 }
 
 pub fn App.reload(mut a: App, u: str) needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
@@ -266,6 +343,7 @@ pub fn App.reload(mut a: App, u: str) needs { http.Client, http.HostLookup, std.
         }
     }
     a.tabs[a.cur].session.history[at] = move d
+    if a.limits.js { a.start_js() }
     a.fonts_for = ""
     a.relayout()
     a.sync_address()
@@ -365,6 +443,20 @@ priv fn App.submit_from(mut a: App, node: u64) needs { http.Client, http.HostLoo
     let at = a.tabs[a.cur].session.at
     let d = a.tabs[a.cur].session.history[at]
     let .Some(f) = d.dom.ancestor(node, "form") else { return }
+    if a.tabs[a.cur].session.has_js() {
+        if a.js_event(f, sangre_js.binding.Event { kind: "submit" }) { return }
+        let fs2 = a.tabs[a.cur].session.history[at].forms()
+        for i in 0..fs2.len() {
+            if fs2[i].node == f {
+                if a.tabs[a.cur].session.history[at].submission(i) is .Some(s) {
+                    let sub = s.clone()
+                    a.go(sub.url, sub.method, sub.body)
+                }
+                return
+            }
+        }
+        return
+    }
     let fs = d.forms()
     for i in 0..fs.len() {
         if fs[i].node == f {
@@ -429,6 +521,14 @@ pub fn App.key(mut a: App, sym: u32, m: Mods) needs { http.Client, http.HostLook
         a.sync_address()
         return
     }
+    if a.tabs[a.cur].session.has_js() && a.focus != .Address {
+        let target = match a.focus {
+            .Field { node } => node,
+            _ => a.tabs[a.cur].session.history[a.tabs[a.cur].session.at].dom.first("body") ?? 0,
+        }
+        let key = key_name(sym)
+        if a.js_event(target, sangre_js.binding.Event { kind: "keydown", key: move key, shift }) { return }
+    }
     match a.focus {
         .Address => {
             if sym == 0xff0d || sym == 0xff8d {
@@ -460,6 +560,10 @@ pub fn App.key(mut a: App, sym: u32, m: Mods) needs { http.Client, http.HostLook
                 return
             }
             a.tabs[a.cur].session.history[at].set_field(node, v)
+            if a.tabs[a.cur].session.has_js() {
+                a.tabs[a.cur].session.js_touch(node)
+                let _ = a.js_event(node, sangre_js.binding.Event { kind: "input", cancelable: false })
+            }
             a.relayout()
         },
         .Page => {
@@ -474,6 +578,29 @@ pub fn App.key(mut a: App, sym: u32, m: Mods) needs { http.Client, http.HostLook
                 0xff08 => a.back(),
                 _ => {},
             }
+        },
+    }
+}
+
+priv fn key_name(sym: u32) -> str {
+    match sym {
+        0xff0d | 0xff8d => "Enter",
+        0xff08 => "Backspace",
+        0xff09 => "Tab",
+        0xff51 => "ArrowLeft",
+        0xff52 => "ArrowUp",
+        0xff53 => "ArrowRight",
+        0xff54 => "ArrowDown",
+        0xff55 => "PageUp",
+        0xff56 => "PageDown",
+        0xff50 => "Home",
+        0xff57 => "End",
+        0xffff => "Delete",
+        _ => {
+            if !printable(sym) { return "Unidentified" }
+            let k = ""
+            k.push_scalar(sym)
+            k
         },
     }
 }
@@ -567,8 +694,10 @@ pub fn run(start: str, limits: sangre.net.Limits) -> u8 needs { http.Client, htt
     let saved = std.json.encode(a.store)
     let saved_ck = std.json.encode(a.jar.cookies)
     while !a.quit {
-        let evs = win.next()
+        let busy = a.tabs[a.cur].session.has_js() && a.tabs[a.cur].session.js[0].busy()
+        let evs = if busy { win.poll() } else { win.next() }
         let dirty = false
+        if busy && a.tick() { dirty = true }
         for e in evs {
             match e {
                 .Nothing => {},

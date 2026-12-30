@@ -64,3 +64,24 @@ Measured with `sangre bench bench/pages.txt --runs 3 --parallel 2`, once with me
 | Rust book | 0 | 3 | 13.1 | 14.1 | 119 | 243 |
 
 Decoded images are capped at 16 MB per page, and images longer than 1200 pixels on a side are scaled down.
+
+## Cost of JavaScript
+
+Measured with `sangre bench bench/pages.txt --runs 3 --parallel 2`, once without and once with `--js`. The click counter page was served locally and measured with 5 runs. Raw output is in [js-off.json](js-off.json), [js-on.json](js-on.json), [js-click-off.json](js-click-off.json) and [js-click-on.json](js-click-on.json).
+
+| Page | Render without JS (ms) | Render with --js (ms) | Peak RSS without JS (MB) | Peak RSS with --js (MB) |
+|---|---:|---:|---:|---:|
+| example.com | 82 | 147 | 11.2 | 11.8 |
+| Wikipedia: Web browser | 313 | 332 | 20.5 | 20.7 |
+| Wikipedia: HTTP | 388 | 427 | 25.6 | 26.2 |
+| Python tutorial | 648 | 883 | 13.9 | 15.4 |
+| Hacker News | 1013 | 1263 | 13.0 | 13.5 |
+| RFC 9110 | 504 | 612 | 52.5 | 52.2 |
+| MDN: HTML | 719 | 703 | 15.6 | 16.0 |
+| W3C: HTML + CSS | 744 | 768 | 13.0 | 13.0 |
+| Effective Go | 475 | 776 | 16.1 | 17.1 |
+| Rust book | 241 | 275 | 14.6 | 16.2 |
+| Median of the ten pages | 490 | 658 | 15.1 | 16.1 |
+| Click counter (local) | 4 | 4 | 10.3 | 10.9 |
+
+Most scripts on these sites stop early because sangre-js does not support all of JavaScript yet, so these numbers understate what a complete engine would cost.

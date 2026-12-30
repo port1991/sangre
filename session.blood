@@ -6,6 +6,9 @@ pub struct Session {
     pub at: u64 = 0
     pub limits: sangre.net.Limits
     pub jar: sangre.cookie.Jar = sangre.cookie.Jar {}
+    /// The current page's scripts, when --js is on.
+    pub js: Vec<sangre.js.Page> = []
+    pub js_at: u64 = 0
 }
 
 pub const MAX_HISTORY: u64 = 20
@@ -170,6 +173,7 @@ priv fn load_sheet(mut doc: sangre.doc.Document, url: str, sl: sangre.net.Limits
 }
 
 pub fn Session.push(mut s: Session, move doc: sangre.doc.Document) {
+    s.js.clear()
     if !s.history.is_empty() { s.history.truncate(s.at + 1) }
     s.history.push(move doc)
     if s.history.len() > MAX_HISTORY { s.history.drop_front(1) }
@@ -178,27 +182,125 @@ pub fn Session.push(mut s: Session, move doc: sangre.doc.Document) {
 
 pub fn Session.open(mut s: Session, url: str) needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } fails { sangre.net.Error } {
     let from = if s.history.is_empty() { "" } else { s.history[s.at].url.clone() }
-    let doc = load_with(url, "GET", "", s.limits, false, mut s.jar, from)?
+    let doc = load_with(url, "GET", "", s.limits, s.limits.js, mut s.jar, from)?
     s.push(move doc)
+    s.run_scripts(1200, 820)
+}
+
+/// Starts the scripts of the current page when --js is on.
+pub fn Session.run_scripts(mut s: Session, width: i64, height: i64) needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
+    s.js.clear()
+    if !s.limits.js || s.history.is_empty() { return }
+    let at = s.at
+    if !sangre.url.is_web(s.history[at].url) || s.history[at].status == 0 { return }
+    let doc = std.mem.replace(mut s.history[at], sangre.js.blank())
+    let p = sangre.js.start(move doc, s.limits, mut s.jar, width, height)
+    p.swap(mut s.history[at])
+    p.seen = p.host.tree.revision
+    s.js.push(move p)
+    s.js_at = at
+}
+
+pub fn Session.has_js(s: Session) -> bool { !s.js.is_empty() && s.js_at == s.at }
+
+/// Clicks node on the current page. Returns whether the default action was prevented.
+pub fn Session.js_click(mut s: Session, node: u64, x: i64, y: i64) -> bool needs { http.Client, http.HostLookup, std.sys.Clock } {
+    if !s.has_js() { return false }
+    let at = s.at
+    s.js[0].swap(mut s.history[at])
+    s.js[0].host.jar = s.jar.clone()
+    let prevented = s.js[0].click(node, x, y)
+    s.js[0].settle()
+    s.jar = s.js[0].host.jar.clone()
+    s.js[0].swap(mut s.history[at])
+    prevented
+}
+
+/// Sends another event to node on the current page.
+pub fn Session.js_event(mut s: Session, node: u64, e: sangre_js.binding.Event) -> bool needs { http.Client, http.HostLookup, std.sys.Clock } {
+    if !s.has_js() { return false }
+    let at = s.at
+    s.js[0].swap(mut s.history[at])
+    s.js[0].host.jar = s.jar.clone()
+    s.js[0].spent = 0
+    let prevented = s.js[0].fire(node, e)
+    s.js[0].settle()
+    s.jar = s.js[0].host.jar.clone()
+    s.js[0].swap(mut s.history[at])
+    prevented
+}
+
+pub fn Session.js_tick(mut s: Session) needs { http.Client, http.HostLookup, std.sys.Clock } {
+    if !s.has_js() { return }
+    let at = s.at
+    s.js[0].swap(mut s.history[at])
+    s.js[0].host.jar = s.jar.clone()
+    let _ = s.js[0].tick()
+    s.jar = s.js[0].host.jar.clone()
+    s.js[0].swap(mut s.history[at])
+}
+
+/// Whether scripts changed the page since the last call.
+pub fn Session.js_changed(mut s: Session) -> bool {
+    if !s.has_js() { return false }
+    let r = s.js[0].host.tree.revision
+    if r == s.js[0].seen { return false }
+    s.js[0].seen = r
+    true
+}
+
+/// Marks a change made by the browser itself, such as typing into a field.
+pub fn Session.js_touch(mut s: Session, node: u64) {
+    if !s.has_js() { return }
+    s.js[0].host.tree.touch(node, .Layout)
+}
+
+pub fn Session.js_find(mut s: Session, selector: str) -> Option<u64> fails { sangre_js.binding.HostError } {
+    if !s.has_js() { return .None }
+    let at = s.at
+    s.js[0].swap(mut s.history[at])
+    let r = try s.js[0].host.tree.query(0, selector, true)
+    s.js[0].swap(mut s.history[at])
+    let found = r?
+    if found.is_empty() { .None } else { .Some(found[0]) }
+}
+
+/// Where node was painted, in page coordinates.
+pub fn Session.js_bounds(mut s: Session, node: u64) -> Option<sangre_js.binding.Rect> {
+    if !s.has_js() { return .None }
+    let at = s.at
+    s.js[0].swap(mut s.history[at])
+    s.js[0].host.flush()
+    let r = sangre.js.bounds(s.js[0].host.view, s.js[0].host.tree.doc.dom, node, 0)
+    s.js[0].swap(mut s.history[at])
+    r
+}
+
+pub fn Session.js_nav(mut s: Session) -> str {
+    if !s.has_js() { return "" }
+    std.mem.replace(mut s.js[0].host.nav, "")
 }
 
 pub fn Session.submit(mut s: Session, form: u64) needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } fails { sangre.net.Error } {
     if s.history.is_empty() { fail .Refused { why: "no page is open" } }
     let .Some(sub) = s.history[s.at].submission(form) else { fail .Refused { why: "no form with index $form" } }
     let from = s.history[s.at].url.clone()
-    let doc = load_with(sub.url, sub.method, sub.body, s.limits, false, mut s.jar, from)?
+    let doc = load_with(sub.url, sub.method, sub.body, s.limits, s.limits.js, mut s.jar, from)?
     s.push(move doc)
+    s.run_scripts(1200, 820)
 }
 
 pub fn Session.back(mut s: Session) -> bool {
     if s.history.is_empty() || s.at == 0 { return false }
     s.at -= 1
+    s.js.clear()
     true
 }
 
 pub fn Session.forward(mut s: Session) -> bool {
     if s.history.is_empty() || s.at + 1 >= s.history.len() { return false }
     s.at += 1
+    s.js.clear()
     true
 }
 

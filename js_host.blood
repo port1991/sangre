@@ -1,0 +1,597 @@
+namespace sangre.js
+
+@derive(Copy)
+pub struct Timer {
+    pub id: u64
+    pub cb: sangre_js.binding.CallbackId
+    pub due: u64
+    pub delay: u64
+    pub repeat: bool = false
+    pub frame: bool = false
+}
+
+pub struct Fetch {
+    pub id: u64
+    pub url: str
+    pub method: str
+    pub body: str
+}
+
+pub struct Listener {
+    pub node: u64
+    pub kind: str
+    pub count: u64
+}
+
+pub const MAX_TIMERS: u64 = 1000
+pub const MAX_FETCHES: u64 = 16
+pub const MAX_CONSOLE: u64 = 1000
+
+/// Sangre's side of the sangre-js binding for one page.
+pub struct Host {
+    pub tree: sangre.dom.Tree
+    pub limits: sangre.net.Limits
+    pub width: i64 = 1200
+    pub height: i64 = 820
+    pub scroll: i64 = 0
+    pub listeners: Vec<Listener> = []
+    pub timers: Vec<Timer> = []
+    pub released: Vec<sangre_js.binding.CallbackId> = []
+    pub fetches: Vec<Fetch> = []
+    pub next_id: u64 = 1
+    pub now: u64 = 0
+    pub wall: i64 = 0
+    pub log: Vec<str> = []
+    pub jar: sangre.cookie.Jar = sangre.cookie.Jar {}
+    pub storage: Vec<(str, str)> = []
+    pub session_storage: Vec<(str, str)> = []
+    pub nav: str = ""
+    pub nav_replace: bool = false
+    pub fonts: sangre.font.Fonts = sangre.font.Fonts { faces: [], names: [], bold: [], ascii: [] }
+    pub view: sangre.layout.Page = sangre.layout.Page {}
+    pub styles: Vec<sangre.style.Style> = []
+    pub bgs: Vec<sangre.bg.Layer> = []
+    pub laid: u64 = 0
+    pub has_layout: bool = false
+    pub layouts: u64 = 0
+}
+
+pub fn Host.note(mut h: Host, move line: str) {
+    if h.log.len() >= MAX_CONSOLE { h.log.drop_front(1) }
+    h.log.push(sangre.text.clip(line, 4000))
+}
+
+/// Runs style and layout if the tree changed since the last pass.
+pub fn Host.flush(mut h: Host) {
+    if h.has_layout && h.laid == h.tree.revision { return }
+    if h.fonts.faces.is_empty() { h.fonts = sangre.font.load() }
+    let sh = h.tree.doc.sheet(h.width)
+    let fams: Vec<str> = []
+    let st = sangre.style.compute(h.tree.doc.dom, sh, fams)
+    h.styles = st.styles.clone()
+    h.bgs = st.bgs.clone()
+    h.view = h.tree.doc.render(h.fonts, h.width)
+    h.laid = h.tree.revision
+    h.has_layout = true
+    h.layouts += 1
+    h.tree.clean()
+}
+
+/// Bounding box of a node's painted items.
+pub fn bounds(p: sangre.layout.Page, d: sangre.html.Doc, node: u64, scroll: i64) -> Option<sangre_js.binding.Rect> {
+    let found = false
+    let x0: i64 = 0
+    let y0: i64 = 0
+    let x1: i64 = 0
+    let y1: i64 = 0
+    for it in p.items {
+        let n = it.node
+        if n == 0 || n >= d.nodes.len() { continue }
+        let hit = false
+        while n != 0 {
+            if n == node {
+                hit = true
+                break
+            }
+            n = d.nodes[n].parent
+        }
+        if !hit { continue }
+        let y = it.y
+        if it.fixed { y += scroll }
+        if it.stick > 0 && it.stick <= p.stickies.len() { y += p.stickies[it.stick - 1].offset(scroll) }
+        if !found {
+            x0 = it.x
+            y0 = y
+            x1 = it.x + it.w
+            y1 = y + it.h
+            found = true
+        } else {
+            x0 = std.num.min(x0, it.x)
+            y0 = std.num.min(y0, y)
+            x1 = std.num.max(x1, it.x + it.w)
+            y1 = std.num.max(y1, y + it.h)
+        }
+    }
+    if !found { return .None }
+    .Some(sangre_js.binding.Rect { x: x0.to_f64(), y: y0.to_f64(), w: (x1 - x0).to_f64(), h: (y1 - y0).to_f64() })
+}
+
+/// Whether anything on the node's path listens for kind, counting on* attributes.
+pub fn Host.listens(h: Host, node: u64, kind: str) -> bool {
+    let attr = "on$kind"
+    let c = node
+    loop {
+        if h.tree.doc.dom.has_attr(c, attr) { return true }
+        for l in h.listeners {
+            if l.node == c && l.kind == kind { return true }
+        }
+        if c == 0 || !h.tree.slots[c].attached { return false }
+        c = h.tree.doc.dom.nodes[c].parent
+    }
+}
+
+priv fn Host.room(h: Host) fails { sangre_js.binding.HostError } {
+    if h.tree.free.is_empty() && h.tree.slots.len() >= sangre.dom.MAX_NODES { fail .Limit { what: "too many nodes" } }
+}
+
+priv fn Host.elem(h: Host, n: sangre_js.binding.NodeId) -> u64 fails { sangre_js.binding.HostError } {
+    let i = h.tree.slot(n)?
+    if h.tree.doc.dom.nodes[i].kind != .Element || h.tree.slots[i].fragment { fail .Refused { why: "the node is not an element" } }
+    i
+}
+
+priv fn Host.sibling(h: Host, i: u64, next: bool) -> Option<sangre_js.binding.NodeId> {
+    if i == 0 || !h.tree.slots[i].attached { return .None }
+    let kids = h.tree.doc.dom.nodes[h.tree.doc.dom.nodes[i].parent].children
+    for k in 0..kids.len() {
+        if kids[k] != i { continue }
+        if next {
+            if k + 1 < kids.len() { return .Some(h.tree.id(kids[k + 1])) }
+        } else if k > 0 {
+            return .Some(h.tree.id(kids[k - 1]))
+        }
+        return .None
+    }
+    .None
+}
+
+priv fn px(v: i64) -> str { "${v}px" }
+
+priv fn len_str(l: sangre.css.Len) -> str {
+    match l {
+        .Auto => "auto",
+        .Px { v } => px(v),
+        .Pct { v } => "${v}%",
+    }
+}
+
+priv fn rgb(c: u32) -> str { "rgb(${(c >> 16) & 255}, ${(c >> 8) & 255}, ${c & 255})" }
+
+priv fn display_str(s: sangre.style.Style) -> str {
+    if s.contents { return "contents" }
+    match s.display {
+        .None => "none",
+        .Block => "block",
+        .Inline => "inline",
+        .InlineBlock => "inline-block",
+        .Flex => if s.inline_flex { "inline-flex" } else { "flex" },
+        .Grid => "grid",
+        .ListItem => "list-item",
+        .Table => "table",
+        .Row => "table-row",
+        .Cell => "table-cell",
+    }
+}
+
+priv fn computed(h: Host, i: u64, prop: str) -> str {
+    let s = h.styles[i]
+    let bg = if s.bg_id > 0 && s.bg_id <= h.bgs.len() { h.bgs[s.bg_id - 1].clone() } else { sangre.bg.Layer {} }
+    match prop {
+        "display" => display_str(s),
+        "color" => rgb(s.color),
+        "background-color" => match s.bg { .Some(c) => rgb(c), .None => "rgba(0, 0, 0, 0)" },
+        "font-size" => px(s.size),
+        "font-weight" => if s.bold { "700" } else { "400" },
+        "font-style" => if s.italic { "italic" } else { "normal" },
+        "line-height" => if s.line > 0 { px(s.line) } else { "normal" },
+        "visibility" => if s.hidden { "hidden" } else { "visible" },
+        "text-align" => match s.align { .Left => "left", .Center => "center", .Right => "right" },
+        "position" => if s.sticky { "sticky" } else { match s.pos { .Static => "static", .Relative => "relative", .Absolute => "absolute", .Fixed => "fixed" } },
+        "top" => len_str(s.top),
+        "right" => len_str(s.right),
+        "bottom" => len_str(s.bottom),
+        "left" => len_str(s.left),
+        "z-index" => if s.z_set { "${s.z}" } else { "auto" },
+        "width" => len_str(s.width),
+        "height" => len_str(s.height),
+        "min-width" => len_str(s.min_width),
+        "max-width" => len_str(s.max_width),
+        "min-height" => len_str(s.min_height),
+        "max-height" => len_str(s.max_height),
+        "margin-top" => len_str(s.mt),
+        "margin-right" => len_str(s.mr),
+        "margin-bottom" => len_str(s.mb),
+        "margin-left" => len_str(s.ml),
+        "padding-top" => px(s.pt),
+        "padding-right" => px(s.pr),
+        "padding-bottom" => px(s.pb),
+        "padding-left" => px(s.pl),
+        "border-top-width" => px(s.bt),
+        "border-right-width" => px(s.br),
+        "border-bottom-width" => px(s.bb),
+        "border-left-width" => px(s.bl),
+        "border-top-color" => rgb(s.ct),
+        "border-right-color" => rgb(s.cr),
+        "border-bottom-color" => rgb(s.cb),
+        "border-left-color" => rgb(s.cl),
+        "border-radius" => if s.radius is .Auto { "0px" } else { len_str(s.radius) },
+        "box-sizing" => if s.border_box { "border-box" } else { "content-box" },
+        "float" => if s.float_left { "left" } else if s.float_right { "right" } else { "none" },
+        "overflow" => if s.overflow_hidden { "hidden" } else { "visible" },
+        "flex-direction" => if s.column { "column" } else { "row" },
+        "flex-grow" => "${s.grow}",
+        "flex-shrink" => "${s.shrink}",
+        "order" => "${s.order}",
+        "white-space" => if s.pre { "pre" } else if s.nowrap { "nowrap" } else { "normal" },
+        "background-image" => if bg.url.is_empty() { "none" } else { "url(\"${h.tree.doc.resolve_res(bg.url)}\")" },
+        "background-position" => "${len_str(bg.x)} ${len_str(bg.y)}",
+        "background-repeat" => if bg.repeat_x && bg.repeat_y { "repeat" } else if bg.repeat_x { "repeat-x" } else if bg.repeat_y { "repeat-y" } else { "no-repeat" },
+        "background-size" => match bg.fit { .Cover => "cover", .Contain => "contain", _ => "${len_str(bg.w)} ${len_str(bg.h)}" },
+        "transform" => {
+            let tx = s.tx.resolve(0)
+            let ty = s.ty.resolve(0)
+            if tx == 0 && ty == 0 { "none" } else { "matrix(1, 0, 0, 1, ${tx}, ${ty})" }
+        },
+        "aspect-ratio" => if s.aspect > 0 { "${s.aspect.to_f64() / 1000.0}" } else { "auto" },
+        "fill" => if s.svg_fill_set > 0 { rgb(s.svg_fill) } else { "rgb(0, 0, 0)" },
+        "stroke" => if s.svg_stroke_set > 0 { rgb(s.svg_stroke) } else { "none" },
+        "border-spacing" => "${px(s.spacing_x)} ${px(s.spacing_y)}",
+        "border-collapse" => if s.collapse { "collapse" } else { "separate" },
+        "table-layout" => if s.fixed_table { "fixed" } else { "auto" },
+        "word-spacing" => px(s.word_sp),
+        "direction" => if s.rtl { "rtl" } else { "ltr" },
+        "object-fit" => if s.contain { "contain" } else { "fill" },
+        "grid-row" => if s.row_start > 0 { "${s.row_start} / span ${s.row_span}" } else { "auto" },
+        _ => sangre.dom.inline_get(h.tree.doc.dom, i, prop),
+    }
+}
+
+impl sangre_js.binding.Host for Host {
+    fn document(h: Host) -> sangre_js.binding.NodeId { h.tree.id(0) }
+    fn is_alive(h: Host, n: sangre_js.binding.NodeId) -> bool { h.tree.alive(n) }
+    fn is_connected(h: Host, n: sangre_js.binding.NodeId) -> bool fails { sangre_js.binding.HostError } { h.tree.connected(h.tree.slot(n)?) }
+    fn kind(h: Host, n: sangre_js.binding.NodeId) -> sangre_js.binding.NodeKind fails { sangre_js.binding.HostError } {
+        let i = h.tree.slot(n)?
+        if h.tree.slots[i].fragment { return .Fragment }
+        match h.tree.doc.dom.nodes[i].kind {
+            .Root => .Document,
+            .Element => .Element,
+            .Text => .Text,
+        }
+    }
+    fn tag_name(h: Host, n: sangre_js.binding.NodeId) -> str fails { sangre_js.binding.HostError } {
+        h.tree.doc.dom.nodes[h.tree.slot(n)?].tag.clone()
+    }
+    fn parent(h: Host, n: sangre_js.binding.NodeId) -> Option<sangre_js.binding.NodeId> fails { sangre_js.binding.HostError } {
+        let i = h.tree.slot(n)?
+        if i == 0 || !h.tree.slots[i].attached { return .None }
+        .Some(h.tree.id(h.tree.doc.dom.nodes[i].parent))
+    }
+    fn children(h: Host, n: sangre_js.binding.NodeId) -> Vec<sangre_js.binding.NodeId> fails { sangre_js.binding.HostError } {
+        let i = h.tree.slot(n)?
+        let out: Vec<sangre_js.binding.NodeId> = []
+        for c in h.tree.doc.dom.nodes[i].children { out.push(h.tree.id(c)) }
+        out
+    }
+    fn next_sibling(h: Host, n: sangre_js.binding.NodeId) -> Option<sangre_js.binding.NodeId> fails { sangre_js.binding.HostError } { h.sibling(h.tree.slot(n)?, true) }
+    fn prev_sibling(h: Host, n: sangre_js.binding.NodeId) -> Option<sangre_js.binding.NodeId> fails { sangre_js.binding.HostError } { h.sibling(h.tree.slot(n)?, false) }
+    fn text_content(h: Host, n: sangre_js.binding.NodeId) -> str fails { sangre_js.binding.HostError } { h.tree.doc.dom.text_of(h.tree.slot(n)?) }
+    fn by_id(h: Host, id: str) -> Option<sangre_js.binding.NodeId> {
+        if h.tree.find_id(id) is .Some(i) { return .Some(h.tree.id(i)) }
+        .None
+    }
+    fn query(h: Host, root: sangre_js.binding.NodeId, selector: str, first_only: bool) -> Vec<sangre_js.binding.NodeId> fails { sangre_js.binding.HostError } {
+        let r = h.tree.slot(root)?
+        let out: Vec<sangre_js.binding.NodeId> = []
+        for i in h.tree.query(r, selector, first_only)? { out.push(h.tree.id(i)) }
+        out
+    }
+    fn matches(h: Host, n: sangre_js.binding.NodeId, selector: str) -> bool fails { sangre_js.binding.HostError } {
+        let i = h.tree.slot(n)?
+        let sels = sangre.dom.selectors(selector)?
+        h.tree.doc.dom.nodes[i].kind == .Element && sangre.dom.any_match(h.tree.doc.dom, i, sels)
+    }
+    fn serialize(h: Host, n: sangre_js.binding.NodeId, outer: bool) -> str fails { sangre_js.binding.HostError } {
+        let i = h.tree.slot(n)?
+        let out = ""
+        if outer {
+            sangre.dom.serialize(h.tree.doc.dom, i, mut out)
+        } else {
+            for c in h.tree.doc.dom.nodes[i].children { sangre.dom.serialize(h.tree.doc.dom, c, mut out) }
+        }
+        out
+    }
+
+    fn create_element(mut h: Host, tag: str) -> sangre_js.binding.NodeId fails { sangre_js.binding.HostError } {
+        if !sangre.dom.valid_name(tag) { fail .InvalidName { name: sangre.text.own(tag) } }
+        h.room()?
+        let i = h.tree.element(sangre.text.lower(tag))
+        h.tree.loose.push(i)
+        h.tree.id(i)
+    }
+    fn create_text(mut h: Host, text: str) -> sangre_js.binding.NodeId fails { sangre_js.binding.HostError } {
+        h.room()?
+        let i = h.tree.text(text)
+        h.tree.loose.push(i)
+        h.tree.id(i)
+    }
+    fn create_fragment(mut h: Host) -> sangre_js.binding.NodeId fails { sangre_js.binding.HostError } {
+        h.room()?
+        let i = h.tree.element("#fragment")
+        h.tree.slots[i].fragment = true
+        h.tree.loose.push(i)
+        h.tree.id(i)
+    }
+    fn clone_node(mut h: Host, n: sangre_js.binding.NodeId, deep: bool) -> sangre_js.binding.NodeId fails { sangre_js.binding.HostError } {
+        let i = h.tree.slot(n)?
+        if i == 0 { fail .Refused { why: "the document cannot be cloned" } }
+        h.room()?
+        let c = h.tree.duplicate(i, deep)
+        h.tree.loose.push(c)
+        h.tree.id(c)
+    }
+    fn insert(mut h: Host, parent: sangre_js.binding.NodeId, child: sangre_js.binding.NodeId, before: Option<sangre_js.binding.NodeId>) fails { sangre_js.binding.HostError } {
+        let p = h.tree.slot(parent)?
+        let c = h.tree.slot(child)?
+        let b: Option<u64> = .None
+        if before is .Some(bn) { b = .Some(h.tree.slot(bn)?) }
+        if h.tree.doc.dom.nodes[p].kind == .Text { fail .Hierarchy { why: "text nodes cannot have children" } }
+        if c == 0 || h.tree.inside(p, c) { fail .Hierarchy { why: "the new child contains the parent" } }
+        if p == 0 && h.tree.doc.dom.nodes[c].kind == .Text { fail .Hierarchy { why: "the document cannot hold text" } }
+        if b is .Some(bi) {
+            if !h.tree.slots[bi].attached || h.tree.doc.dom.nodes[bi].parent != p || bi == 0 { fail .NotFound { what: "the reference node is not a child of this node" } }
+            if bi == c { return }
+        }
+        let moving: Vec<u64> = if h.tree.slots[c].fragment { h.tree.doc.dom.nodes[c].children.clone() } else { [c] }
+        for m in moving {
+            h.tree.detach(m)
+            let at = h.tree.doc.dom.nodes[p].children.len()
+            if b is .Some(bi) { at = h.tree.doc.dom.nodes[p].children.index_of(bi) ?? at }
+            h.tree.attach(p, m, at)
+            h.tree.notice_scripts(m)
+        }
+        h.tree.touch(p, .Style)
+    }
+    fn remove(mut h: Host, parent: sangre_js.binding.NodeId, child: sangre_js.binding.NodeId) fails { sangre_js.binding.HostError } {
+        let p = h.tree.slot(parent)?
+        let c = h.tree.slot(child)?
+        if c == 0 || !h.tree.slots[c].attached || h.tree.doc.dom.nodes[c].parent != p { fail .NotFound { what: "the node to be removed is not a child of this node" } }
+        h.tree.detach(c)
+        h.tree.touch(p, .Style)
+    }
+    fn set_text_content(mut h: Host, n: sangre_js.binding.NodeId, text: str) fails { sangre_js.binding.HostError } {
+        let i = h.tree.slot(n)?
+        if i == 0 { return }
+        if h.tree.doc.dom.nodes[i].kind == .Text {
+            h.tree.doc.dom.nodes[i].text = sangre.text.own(text)
+        } else {
+            h.room()?
+            h.tree.clear_children(i)
+            if !text.is_empty() {
+                let x = h.tree.text(text)
+                h.tree.append(i, x)
+            }
+        }
+        h.tree.touch(i, .Layout)
+    }
+    fn set_inner_html(mut h: Host, n: sangre_js.binding.NodeId, html: str) fails { sangre_js.binding.HostError } {
+        let i = h.elem(n)?
+        h.room()?
+        h.tree.set_html(i, html)
+        h.tree.touch(i, .Style)
+    }
+
+    fn attr(h: Host, n: sangre_js.binding.NodeId, name: str) -> Option<str> fails { sangre_js.binding.HostError } {
+        h.tree.doc.dom.attr(h.tree.slot(n)?, sangre.text.lower(name))
+    }
+    fn attrs(h: Host, n: sangre_js.binding.NodeId) -> Vec<(str, str)> fails { sangre_js.binding.HostError } {
+        let i = h.tree.slot(n)?
+        let out: Vec<(str, str)> = []
+        for a in h.tree.doc.dom.nodes[i].attrs { out.push((a.name.clone(), a.value.clone())) }
+        out
+    }
+    fn set_attr(mut h: Host, n: sangre_js.binding.NodeId, name: str, value: str) fails { sangre_js.binding.HostError } {
+        let i = h.elem(n)?
+        if !sangre.dom.valid_name(name) { fail .InvalidName { name: sangre.text.own(name) } }
+        h.tree.doc.dom.set_attr(i, sangre.text.lower(name), value)
+        h.tree.touch(i, .Style)
+    }
+    fn remove_attr(mut h: Host, n: sangre_js.binding.NodeId, name: str) fails { sangre_js.binding.HostError } {
+        let i = h.elem(n)?
+        let k = sangre.text.lower(name)
+        h.tree.doc.dom.nodes[i].attrs.retain { a => a.name != k }
+        h.tree.touch(i, .Style)
+    }
+    fn form_value(h: Host, n: sangre_js.binding.NodeId) -> str fails { sangre_js.binding.HostError } {
+        sangre.doc.field_value(h.tree.doc.dom, h.tree.slot(n)?)
+    }
+    fn set_form_value(mut h: Host, n: sangre_js.binding.NodeId, value: str) fails { sangre_js.binding.HostError } {
+        let i = h.elem(n)?
+        let k = sangre.doc.field_kind(h.tree.doc.dom, i)
+        if k == "checkbox" || k == "radio" { h.tree.doc.dom.set_attr(i, "value", value) } else { h.tree.doc.set_field(i, value) }
+        h.tree.touch(i, .Layout)
+    }
+    fn checked(h: Host, n: sangre_js.binding.NodeId) -> bool fails { sangre_js.binding.HostError } {
+        h.tree.doc.dom.has_attr(h.tree.slot(n)?, "checked")
+    }
+    fn set_checked(mut h: Host, n: sangre_js.binding.NodeId, on: bool) fails { sangre_js.binding.HostError } {
+        let i = h.elem(n)?
+        if on { h.tree.doc.dom.set_attr(i, "checked", "") } else { h.tree.doc.dom.nodes[i].attrs.retain { a => a.name != "checked" } }
+        h.tree.touch(i, .Style)
+    }
+
+    fn inline_style(h: Host, n: sangre_js.binding.NodeId, prop: str) -> str fails { sangre_js.binding.HostError } {
+        sangre.dom.inline_get(h.tree.doc.dom, h.tree.slot(n)?, prop)
+    }
+    fn set_inline_style(mut h: Host, n: sangre_js.binding.NodeId, prop: str, value: str) fails { sangre_js.binding.HostError } {
+        let i = h.elem(n)?
+        sangre.dom.inline_set(mut h.tree.doc.dom, i, prop, value)
+        h.tree.touch(i, .Style)
+    }
+    fn computed_style(mut h: Host, n: sangre_js.binding.NodeId, prop: str) -> str fails { sangre_js.binding.HostError } {
+        let i = h.tree.slot(n)?
+        h.flush()
+        computed(h, i, prop)
+    }
+    fn metrics(mut h: Host, n: sangre_js.binding.NodeId) -> sangre_js.binding.Metrics fails { sangre_js.binding.HostError } {
+        let i = h.tree.slot(n)?
+        h.flush()
+        let zero = sangre_js.binding.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        let r = if h.tree.connected(i) { bounds(h.view, h.tree.doc.dom, i, h.scroll) ?? zero } else { zero }
+        let tag = h.tree.doc.dom.nodes[i].tag.clone()
+        let root = i == 0 || tag == "html"
+        let s = h.styles[i]
+        let cw = if root { h.width.to_f64() } else { std.num.max(r.w - (s.bl + s.br).to_f64(), 0.0) }
+        let ch = if root { h.height.to_f64() } else { std.num.max(r.h - (s.bt + s.bb).to_f64(), 0.0) }
+        let sh = if root { std.num.max(h.view.height.to_f64(), ch) } else { ch }
+        sangre_js.binding.Metrics {
+            rect: sangre_js.binding.Rect { x: r.x, y: r.y - h.scroll.to_f64(), w: r.w, h: r.h },
+            offset_width: r.w,
+            offset_height: r.h,
+            offset_left: r.x,
+            offset_top: r.y,
+            client_width: cw,
+            client_height: ch,
+            scroll_width: cw,
+            scroll_height: sh,
+        }
+    }
+    fn mark_dirty(mut h: Host, n: sangre_js.binding.NodeId, level: sangre_js.binding.Dirty) fails { sangre_js.binding.HostError } {
+        let i = h.tree.slot(n)?
+        if level != .None { h.tree.touch(i, level) }
+    }
+    fn viewport(h: Host) -> sangre_js.binding.Rect { sangre_js.binding.Rect { x: 0.0, y: h.scroll.to_f64(), w: h.width.to_f64(), h: h.height.to_f64() } }
+    fn scroll_to(mut h: Host, x: f64, y: f64) {
+        let _ = x
+        if std.f64.is_nan(y) { return }
+        h.scroll = std.num.clamp(y, 0.0, 10000000.0).to_i64()
+    }
+
+    fn listener_added(mut h: Host, n: sangre_js.binding.NodeId, kind: str, opts: sangre_js.binding.ListenerOpts) fails { sangre_js.binding.HostError } {
+        let _ = opts
+        let i = h.tree.slot(n)?
+        for l in mut h.listeners {
+            if l.node == i && l.kind == kind {
+                l.count += 1
+                return
+            }
+        }
+        h.listeners.push(Listener { node: i, kind: sangre.text.own(kind), count: 1 })
+    }
+    fn listener_removed(mut h: Host, n: sangre_js.binding.NodeId, kind: str, opts: sangre_js.binding.ListenerOpts) fails { sangre_js.binding.HostError } {
+        let _ = opts
+        let i = h.tree.slot(n)?
+        for k in 0..h.listeners.len() {
+            if h.listeners[k].node == i && h.listeners[k].kind == kind {
+                h.listeners[k].count -= 1
+                if h.listeners[k].count == 0 { let _ = h.listeners.remove(k) ?? return }
+                return
+            }
+        }
+    }
+
+    fn set_timer(mut h: Host, cb: sangre_js.binding.CallbackId, delay_ms: u64, repeat: bool) -> sangre_js.binding.TimerId fails { sangre_js.binding.HostError } {
+        if h.timers.len() >= MAX_TIMERS { fail .Limit { what: "too many timers" } }
+        let id = h.next_id
+        h.next_id += 1
+        let delay = std.num.min(if repeat { std.num.max(delay_ms, 4) } else { delay_ms }, 2147483647)
+        h.timers.push(Timer { id, cb, due: h.now + delay, delay, repeat })
+        sangre_js.binding.TimerId { v: id }
+    }
+    fn clear_timer(mut h: Host, t: sangre_js.binding.TimerId) {
+        for k in 0..h.timers.len() {
+            if h.timers[k].id == t.v {
+                h.released.push(h.timers[k].cb)
+                let _ = h.timers.remove(k) ?? return
+                return
+            }
+        }
+    }
+    fn request_frame(mut h: Host, cb: sangre_js.binding.CallbackId) -> sangre_js.binding.TimerId fails { sangre_js.binding.HostError } {
+        if h.timers.len() >= MAX_TIMERS { fail .Limit { what: "too many timers" } }
+        let id = h.next_id
+        h.next_id += 1
+        h.timers.push(Timer { id, cb, due: h.now + 16, delay: 16, frame: true })
+        sangre_js.binding.TimerId { v: id }
+    }
+    fn fetch(mut h: Host, move req: sangre_js.binding.Request) -> sangre_js.binding.RequestId fails { sangre_js.binding.HostError } {
+        if h.fetches.len() >= MAX_FETCHES { fail .Limit { what: "too many requests" } }
+        let url = sangre.url.without_frag(sangre.url.resolve(h.tree.doc.base, req.url))
+        if (try sangre.net.check_url(url, h.limits)) is .Err(e) { fail .Refused { why: e.message() } }
+        if origin_of(url) != origin_of(h.tree.doc.url) { fail .Refused { why: "cross-origin fetch is not supported" } }
+        if req.method != "GET" && req.method != "POST" { fail .Refused { why: "only GET and POST are supported" } }
+        let id = h.next_id
+        h.next_id += 1
+        h.fetches.push(Fetch { id, url: move url, method: req.method.clone(), body: std.text.from_utf8_lossy(req.body) })
+        sangre_js.binding.RequestId { v: id }
+    }
+    fn abort(mut h: Host, r: sangre_js.binding.RequestId) { h.fetches.retain { f => f.id != r.v } }
+    fn now_ms(h: Host) -> f64 { h.now.to_f64() }
+
+    fn location(h: Host) -> str { h.tree.doc.url.clone() }
+    fn navigate(mut h: Host, url: str, replace: bool) fails { sangre_js.binding.HostError } {
+        let u = sangre.url.resolve(h.tree.doc.base, url)
+        if (try sangre.net.check_url(u, h.limits)) is .Err(e) { fail .Refused { why: e.message() } }
+        h.nav = move u
+        h.nav_replace = replace
+    }
+    fn cookie(h: Host) -> str {
+        let j = sangre.cookie.Jar {}
+        for c in h.jar.cookies {
+            if !c.http_only { j.cookies.push(c.clone()) }
+        }
+        j.header(h.tree.doc.url, h.wall, .SameSite)
+    }
+    fn set_cookie(mut h: Host, value: str) {
+        let url = h.tree.doc.url.clone()
+        let .Some(c) = sangre.cookie.parse(value, url, h.wall) else { return }
+        if c.http_only { return }
+        for o in h.jar.cookies {
+            if o.http_only && o.name == c.name && o.domain == c.domain && o.path == c.path { return }
+        }
+        h.jar.store(value, url, h.wall)
+    }
+    fn storage_get(h: Host, session: bool, key: str) -> Option<str> {
+        let st = if session { h.session_storage } else { h.storage }
+        for (k, v) in st {
+            if k == key { return .Some(v.clone()) }
+        }
+        .None
+    }
+    fn storage_set(mut h: Host, session: bool, key: str, value: Option<str>) fails { sangre_js.binding.HostError } {
+        let st = if session { h.session_storage.clone() } else { h.storage.clone() }
+        st.retain { e => e.0 != key }
+        if value is .Some(v) {
+            let total = key.len() + v.len()
+            for (k, x) in st { total += k.len() + x.len() }
+            if total > 5242880 { fail .Limit { what: "storage is full" } }
+            st.push((sangre.text.own(key), sangre.text.own(v)))
+        }
+        if session { h.session_storage = move st } else { h.storage = move st }
+    }
+    fn console(mut h: Host, level: sangre_js.binding.Level, text: str) {
+        let tag = match level {
+            .Log => "",
+            .Info => "[info] ",
+            .Warn => "[warn] ",
+            .Error => "[error] ",
+            .Debug => "[debug] ",
+        }
+        h.note("$tag$text")
+    }
+}
+
+pub fn origin_of(url: str) -> str {
+    let .Some(u) = sangre.url.parse(url) else { return "" }
+    "${u.scheme}://${sangre.text.lower(u.host)}"
+}

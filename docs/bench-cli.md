@@ -25,6 +25,7 @@ with `#` are skipped. URLs are used as written, so include the scheme.
 | `--max-redirects N` | 8 | Redirect limit |
 | `--allow-private` | off | Allow local and private hosts |
 | `--no-media` | off | Skip images and web fonts in `render` mode |
+| `--js` | off | Run page scripts; their time counts toward `time_to_text_ms` |
 
 Each measurement runs in a fresh worker process with an empty cookie jar, so
 every sample is a cold load. Runs are interleaved: every URL is measured once,

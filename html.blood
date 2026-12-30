@@ -19,6 +19,9 @@ pub struct Node {
 
 pub struct Doc {
     pub nodes: Vec<Node>
+    /// Set once scripts may rearrange the tree. Lookups then follow tree order
+    /// and skip detached nodes.
+    pub dynamic: bool = false
 }
 
 pub enum Token {
@@ -549,8 +552,35 @@ pub fn Doc.set_attr(mut d: Doc, id: u64, name: str, value: str) {
     d.nodes[id].attrs.push(Attr { name: name.clone(), value: value.clone() })
 }
 
+/// Connected nodes in document order, without the root.
+pub fn Doc.order(d: Doc) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(d.nodes.len())
+    let stack: Vec<u64> = []
+    let k = d.nodes[0].children.len()
+    while k > 0 {
+        k -= 1
+        stack.push(d.nodes[0].children[k])
+    }
+    while !stack.is_empty() {
+        let n = stack.pop() ?? 0
+        out.push(n)
+        let m = d.nodes[n].children.len()
+        while m > 0 {
+            m -= 1
+            stack.push(d.nodes[n].children[m])
+        }
+    }
+    out
+}
+
 pub fn Doc.find_all(d: Doc, tag: str) -> Vec<u64> {
     let out: Vec<u64> = []
+    if d.dynamic {
+        for i in d.order() {
+            if d.nodes[i].kind == .Element && d.nodes[i].tag == tag { out.push(i) }
+        }
+        return out
+    }
     for i in 1..d.nodes.len() {
         if d.nodes[i].kind == .Element && d.nodes[i].tag == tag { out.push(i) }
     }
@@ -558,6 +588,10 @@ pub fn Doc.find_all(d: Doc, tag: str) -> Vec<u64> {
 }
 
 pub fn Doc.first(d: Doc, tag: str) -> Option<u64> {
+    if d.dynamic {
+        let all = d.find_all(tag)
+        return if all.is_empty() { .None } else { .Some(all[0]) }
+    }
     for i in 1..d.nodes.len() {
         if d.nodes[i].kind == .Element && d.nodes[i].tag == tag { return .Some(i) }
     }
