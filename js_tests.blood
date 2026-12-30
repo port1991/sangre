@@ -1,0 +1,235 @@
+namespace sangre.testsjs
+
+priv const HOST: str = "https://93.184.215.14"
+
+priv fn route(path: str, ctype: str, body: str) -> http.StubRoute {
+    let h = http.ClientHeaders.new()
+    h.set("content-type", ctype) ?? ()
+    http.StubRoute.any(.Exact { path: sangre.text.own(path) }, .Ok { status: 200, headers: move h, body: std.bytes.of_str(body) })
+}
+
+priv fn page(path: str, body: str) -> http.StubRoute { route(path, "text/html; charset=utf-8", body) }
+
+priv fn on() -> sangre.net.Limits { sangre.net.Limits { js: true } }
+
+priv fn by_id(d: sangre.html.Doc, id: str) -> u64 {
+    for i in d.order() {
+        if d.attr_or(i, "id") == id { return i }
+    }
+    0
+}
+
+priv fn shown(a: sangre.app.App, id: str) -> str {
+    let s = a.tabs[a.cur].session
+    let d = s.history[s.at].dom
+    d.text_of(by_id(d, id))
+}
+
+/// Clicks the middle of an element through the window's input handling.
+priv fn press(mut a: sangre.app.App, id: str) needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
+    let at = a.tabs[a.cur].session.at
+    let d = a.tabs[a.cur].session.history[at].dom
+    let n = by_id(d, id)
+    let r = sangre.js.bounds(a.tabs[a.cur].page, d, n, 0) ?? sangre_js.binding.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    a.click((r.x + r.w / 2.0).to_i64(), (r.y + r.h / 2.0).to_i64() + sangre.app.TOP)
+}
+
+priv fn expected_rows(md: str) -> Vec<(str, str, str)> {
+    let rows: Vec<(str, str, str)> = []
+    for line in sangre.text.split(md, "\n") {
+        let l = line.trim()
+        if !l.starts_with("|") { continue }
+        let cells: Vec<str> = []
+        for c in sangre.text.split(l, "|") { cells.push(c.trim().replace("`", "")) }
+        if cells.len() < 6 || cells[1] == "Step" || cells[1].starts_with("---") { continue }
+        rows.push((cells[3].clone(), cells[4].clone(), cells[5].clone()))
+    }
+    rows
+}
+
+test "click counter through window input" {
+    provide { std.sys.Host } {
+        let html = std.sys.Fs.read_text("tests/pages/click-counter.html")?
+        let rows = expected_rows(std.sys.Fs.read_text("tests/pages/click-counter.expected.md")?)
+        assert rows.len() == 9
+        provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [page("/", html)] }) } {
+            let a = sangre.app.App.new(900, 600, sangre.pages.Store {}, on())
+            a.media = false
+            a.go("$HOST/", "GET", "")
+            assert a.tabs[0].session.has_js()
+            assert shown(a, "count") == rows[0].0 && shown(a, "total") == rows[0].1
+            let clicks = ["inc", "inc", "inc", "plus10", "inc", "inc", "reset", "inc"]
+            for k in 0..clicks.len() {
+                press(mut a, clicks[k])
+                assert shown(a, "count") == rows[k + 1].0
+                assert shown(a, "total") == rows[k + 1].1
+                let p = a.tabs[0].session.js[0].last_prevented
+                assert (if p { "true" } else { "false" }) == rows[k + 1].2
+            }
+            assert a.tabs[0].session.js[0].host.log.is_empty()
+            let painted = false
+            for it in a.tabs[0].page.items {
+                if it.op == .Text && it.text.contains("8") { painted = true }
+            }
+            assert painted
+        }
+    }
+}
+
+test "click counter through the agent bridge" {
+    provide { std.sys.Host } {
+        let html = std.sys.Fs.read_text("tests/pages/click-counter.html")?
+        let rows = expected_rows(std.sys.Fs.read_text("tests/pages/click-counter.expected.md")?)
+        provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [page("/", html)] }) } {
+            let b = sangre.agent.Bridge { limits: on() }
+            assert b.call("open", sangre.agent.Args { url: "$HOST/" }).ok
+            assert b.call("select", sangre.agent.Args { selector: "#count" }).text == "0"
+            let clicks = ["inc", "inc", "inc", "plus10", "inc", "inc", "reset", "inc"]
+            for k in 0..clicks.len() {
+                let r = b.call("click", sangre.agent.Args { selector: "#${clicks[k]}" })
+                assert r.ok && r.text.contains("default_prevented: ${rows[k + 1].2}")
+                assert b.call("select", sangre.agent.Args { selector: "#count" }).text == rows[k + 1].0
+                assert b.call("select", sangre.agent.Args { selector: "#total" }).text == rows[k + 1].1
+            }
+            assert b.call("console", sangre.agent.Args {}).text.is_empty()
+            let off = sangre.agent.Bridge { limits: sangre.net.Limits {} }
+            assert off.call("open", sangre.agent.Args { url: "$HOST/" }).ok
+            assert !off.call("click", sangre.agent.Args { text: "#inc" }).ok
+            assert off.call("console", sangre.agent.Args {}).text == "unknown tool console"
+            assert !off.sessions[0].has_js() && !off.sessions[0].history[0].dom.dynamic
+        }
+    }
+}
+
+priv fn run_page(html: str) -> sangre.js.Page needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
+    let jar = sangre.cookie.Jar {}
+    sangre.js.start(sangre.doc.from_html("$HOST/", 200, sangre.text.own(html)), on(), mut jar, 800, 600)
+}
+
+priv fn text_in(p: sangre.js.Page, id: str) -> str {
+    let d = p.host.tree.doc.dom
+    d.text_of(by_id(d, id))
+}
+
+test "scripts, timers, frames and fetch" {
+    let cfg = http.ClientStubConfig { routes: [
+        route("/ext.js", "text/javascript", "log.push('ext')"),
+        route("/late.js", "text/javascript", "log.push('late')"),
+        route("/data.json", "application/json", "{\"v\":42}"),
+    ] }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(cfg) } {
+        let p = run_page("<body><div id=o></div><script>var log=['a']; Promise.resolve().then(function(){log.push('micro')})</script><script src=/ext.js></script><script>log.push('b'); var s=document.createElement('script'); s.setAttribute('src','/late.js'); document.body.appendChild(s); setTimeout(function(){log.push('timer')}, 50); requestAnimationFrame(function(){log.push('frame')}); fetch('/data.json').then(function(r){return r.json()}).then(function(j){document.getElementById('o').textContent=String(j.v)}); document.addEventListener('DOMContentLoaded', function(){log.push('ready')}); console.log('hello')</script><script type=application/json>{}</script></body>")
+        assert text_in(p, "o") == "42"
+        assert p.output().len() == 1 && p.output()[0] == "hello"
+        assert p.console_text() == "hello"
+        let c = p.eval("log.join(',')", "t")
+        assert c is .Value { v: .Str { v } } && v == "a,micro,ext,b,late,ready,frame,timer"
+    }
+}
+
+test "stale handles and destroyed nodes" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [] }) } {
+        let p = run_page("<body><p id=x>one</p><script>var x=document.getElementById('x'); x.remove()</script></body>")
+        let i: u64 = 0
+        for k in 1..p.host.tree.slots.len() {
+            if p.host.tree.doc.dom.attr_or(k, "id") == "x" { i = k }
+        }
+        let old = p.host.tree.id(i)
+        assert p.host.is_alive(old)
+        p.destroy(old)
+        assert !p.host.is_alive(old)
+        assert (try p.host.text_content(old)) is .Err(.Stale { .. })
+        let fresh = p.host.create_element("span")?
+        assert fresh != old && p.host.is_alive(fresh)
+        assert (try p.host.kind(old)) is .Err(.Stale { .. })
+        let _ = p.eval("try { x.textContent } catch (e) { console.log(e.name) }", "t")
+        assert p.console_text() == "InvalidStateError"
+        let _ = p.eval("var q=document.createElement('div'); q.id='q'; document.body.appendChild(q); q.textContent='1'; q.textContent='2'", "t")
+        assert text_in(p, "q") == "2"
+        assert !p.host.tree.free.is_empty()
+    }
+}
+
+test "lazy layout and reordered trees" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [] }) } {
+        let p = run_page("<body><div id=a><p id=b>text</p></div><script>var w=document.createElement('div'); w.id='w'; w.style.color='rgb(255, 0, 0)'; document.body.appendChild(w); w.appendChild(document.getElementById('a'))</script></body>")
+        assert p.host.layouts == 0
+        assert p.host.tree.dirty == .Style
+        let b = p.host.by_id("b") ?? p.host.document()
+        assert p.host.computed_style(b, "color")? == "rgb(255, 0, 0)"
+        let m = p.host.metrics(b)?
+        assert m.offset_height > 0.0 && p.host.layouts == 1
+        let _ = p.host.metrics(b)?
+        assert p.host.layouts == 1
+        let _ = p.eval("document.getElementById('w').innerHTML='<i>new</i><script>throw 1</script>'", "t")
+        assert p.host.layouts == 1
+        assert text_in(p, "w") == "newthrow 1"
+        assert p.host.log.is_empty()
+    }
+}
+
+test "runaway scripts are aborted" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [] }) } {
+        let p = sangre.js.Page.new(sangre.doc.from_html("$HOST/", 200, "<p id=x>before</p><script>while(true){}</script><script>document.getElementById('x').textContent='after'</script>"), on(), 800, 600)
+        p.realm.set_limits(sangre_js.binding.Limits { steps_per_task: 20000 })
+        p.load()
+        assert p.aborted == 1
+        assert p.console_text().contains("Aborted")
+        assert text_in(p, "x") == "after"
+        let c = p.eval("for(;;){}", "t")
+        assert c is .Aborted { .. }
+        let d = p.finish()
+        let f = sangre.font.load()
+        assert !d.render(f, 800).items.is_empty()
+    }
+}
+
+test "default actions respect preventDefault" {
+    let cfg = http.ClientStubConfig { routes: [
+        page("/", "<body><a id=stop href=/next onclick=\"event.preventDefault()\">stop</a> <a id=go href=/next>go</a></body>"),
+        page("/next", "<p>next</p>"),
+    ] }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(cfg) } {
+        let a = sangre.app.App.new(900, 600, sangre.pages.Store {}, on())
+        a.media = false
+        a.go("$HOST/", "GET", "")
+        press(mut a, "stop")
+        assert a.url() == "$HOST/"
+        press(mut a, "go")
+        assert a.url() == "$HOST/next"
+        let b = sangre.agent.Bridge { limits: on() }
+        assert b.call("open", sangre.agent.Args { url: "$HOST/" }).ok
+        assert b.call("click", sangre.agent.Args { index: 0 }).text.contains("default_prevented: true")
+        assert b.call("click", sangre.agent.Args { text: "go" }).text.contains("$HOST/next")
+        assert sangre.parse_args(["--js"]).limits.js
+        assert !sangre.parse_args([]).limits.js
+        assert sangre.agent.js_tools_list().contains("\"console\"")
+    }
+}
+
+test "aborted events, tasks and microtasks use up the page budget" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [] }) } {
+        let p = sangre.js.Page.new(sangre.doc.from_html("$HOST/", 200, "<button id=b onclick='try { while(true){} } catch(e) {}'>b</button>"), on(), 800, 600)
+        p.realm.set_limits(sangre_js.binding.Limits { steps_per_task: 20000 })
+        p.load()
+        assert p.aborted == 0 && p.spent == 0
+        let b = by_id(p.host.tree.doc.dom, "b")
+        let _ = p.click(b, 0, 0)
+        assert p.aborted == 1
+        assert p.spent == sangre.js.STEPS
+        p.task(.Script { source: "while(true){}", origin: "task" }, "task")
+        assert p.aborted == 2
+        let _ = p.eval("queueMicrotask(function(){ while(true){} })", "t")
+        assert p.aborted == 3
+        let _ = p.eval("var ok = 1", "t")
+        assert p.aborted == 3
+        for _ in 0..3 { let _ = p.eval("while(true){}", "t") }
+        assert p.aborted == 6
+        assert p.spent == sangre.js.LOAD_STEPS
+        let n = p.scripts
+        let _ = p.eval("var s=document.createElement('script'); s.textContent='ok=2'; document.body.appendChild(s)", "t")
+        p.inserted()
+        assert p.scripts == n
+        assert p.console_text().contains("skipped inserted scripts")
+    }
+}

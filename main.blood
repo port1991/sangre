@@ -14,6 +14,7 @@ usage:
   sangre agent                     interactive agent session on stdin
   sangre mcp                       MCP server on stdio
   sangre bench URLS                measure a list of URLs and print JSON
+  sangre console URL               run a page's scripts and print console output
 
 options:
   --timeout MS       per-request timeout (default 15000)
@@ -26,6 +27,7 @@ options:
   --profile NAME     keep agent cookies in a named profile (text, links, forms,
                      search, agent, mcp)
   --no-media         skip images and web fonts for screenshot and layout
+  --js               run page JavaScript with sangre-js (off by default)
   --runs N           bench: repetitions per URL (default 1)
   --parallel N       bench: concurrent sessions (default 1)
   --mode MODE        bench: text or render (default render)
@@ -63,6 +65,8 @@ pub fn parse_args(args: Vec<str>) -> Opts {
             o.limits.allow_private = true
         } else if a == "--reader" {
             o.reader = true
+        } else if a == "--js" {
+            o.limits.js = true
         } else if a == "--no-media" {
             o.media = false
         } else if a == "--profile" || a == "--mode" {
@@ -126,7 +130,8 @@ priv fn one_shot(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.Cl
         std.sys.Stdio.eprintln("sangre ${o.cmd}: missing argument")
         return 2
     }
-    let b = sangre.agent.bridge(o.limits, o.profile)
+    let lim = if o.cmd == "console" { sangre.net.Limits { js: true, ..o.limits } } else { o.limits }
+    let b = sangre.agent.bridge(lim, o.profile)
     let arg = std.text.join(o.rest, " ")
     let r = if o.cmd == "search" {
         b.call("search", sangre.agent.Args { query: move arg })
@@ -189,6 +194,10 @@ priv fn layout_cmd(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.
             return 1
         },
     }
+    if o.limits.js {
+        let page = sangre.js.start(move d, o.limits, mut jar, o.width, o.height)
+        d = page.finish()
+    }
     let t1 = std.sys.Clock.now()
     let p = if o.media { sangre.session.render_full(mut d, mut fonts, o.width, o.height, o.limits, mut jar) } else { d.render(fonts, o.width) }
     let t2 = std.sys.Clock.now()
@@ -211,6 +220,7 @@ pub fn parse_line(line: str) -> (str, sangre.agent.Args) {
         "open" => { a.url = move rest },
         "search" => { a.query = move rest },
         "links" => { a.text = move rest },
+        "select" => { a.selector = move rest },
         "read" => { a.reader = rest == "reader" },
         "click" => {
             if sangre.text.parse_int(rest) is .Some(n) { a.index = n } else { a.text = move rest }
@@ -302,7 +312,7 @@ pub fn main() -> u8 {
             "agent" => agent_repl(o.limits, o.profile),
             "bench" => bench_cmd(o),
             "bench-worker" => bench_worker(o),
-            "text" | "links" | "forms" | "search" => one_shot(o),
+            "text" | "links" | "forms" | "search" | "console" => one_shot(o),
             "screenshot" => screenshot(o),
             "layout" => layout_cmd(o),
             _ => sangre.app.run(o.cmd, o.limits),

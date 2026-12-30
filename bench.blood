@@ -140,6 +140,10 @@ pub fn measure(url: str, mode: str, width: i64, height: i64, lim: sangre.net.Lim
         .Err(e) => { s.error = e.message() },
         .Ok(d) => {
             let doc = move d
+            if lim.js {
+                let page = sangre.js.start(move doc, lim, mut jar, width, height)
+                doc = page.finish()
+            }
             s.status = doc.status
             s.final_url = doc.url.clone()
             s.text_chars = doc.text().len()
@@ -198,6 +202,7 @@ pub fn summarize(url: str, move samples: Vec<Sample>) -> PageResult {
 pub fn worker_args(url: str, cfg: Config) -> Vec<str> {
     let a: Vec<str> = ["bench-worker", sangre.text.own(url), "--mode", cfg.mode.clone(), "--width", "${cfg.width}", "--height", "${cfg.height}", "--timeout", "${cfg.limits.timeout_ms}", "--max-bytes", "${cfg.limits.max_bytes}", "--max-redirects", "${cfg.limits.max_redirects}"]
     if cfg.limits.allow_private { a.push("--allow-private") }
+    if cfg.limits.js { a.push("--js") }
     if !cfg.media { a.push("--no-media") }
     a
 }

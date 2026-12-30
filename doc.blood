@@ -226,7 +226,10 @@ pub fn Document.forms(doc: Document) -> Vec<Form> {
         let action = if act.is_empty() { sangre.url.without_frag(doc.url) } else { sangre.url.resolve(doc.base, act) }
         let method = if sangre.text.lower(d.attr_or(f, "method")) == "post" { "POST" } else { "GET" }
         let fields: Vec<Field> = []
-        for i in f + 1..d.nodes.len() {
+        let ids: Vec<u64> = if d.dynamic { d.order() } else { [] }
+        let count = if d.dynamic { ids.len() } else { d.nodes.len() - f - 1 }
+        for k in 0..count {
+            let i = if d.dynamic { ids[k] } else { f + 1 + k }
             let t = d.nodes[i].tag
             if t == "input" || t == "textarea" || t == "select" || t == "button" {
                 if (d.ancestor(i, "form") ?? 0) == f {
@@ -331,6 +334,7 @@ pub fn Document.stylesheet_links(doc: Document) -> Vec<str> {
 
 pub fn Document.sheet(doc: Document, vw: i64) -> sangre.css.Sheet {
     let sh = sangre.css.Sheet { viewport: vw }
+    if doc.dom.dynamic { sh.add("noscript { display: none !important }") }
     for k in 0..doc.css.len() {
         sh.base = if k < doc.css_urls.len() { doc.css_urls[k].clone() } else { doc.base.clone() }
         sh.add(doc.css[k])

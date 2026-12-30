@@ -329,6 +329,15 @@ pub fn Window.next(mut win: Window) -> Vec<Event> needs { std.sys.Net } {
     out
 }
 
+/// Returns pending events, waiting briefly when there are none.
+pub fn Window.poll(mut win: Window) -> Vec<Event> needs { std.sys.Net, std.sys.Clock } {
+    if (std.sys.Net.readable(win.fd) ?? 1) == 0 {
+        std.sys.Clock.sleep(std.time.millis(16))
+        if (std.sys.Net.readable(win.fd) ?? 1) == 0 { return [] }
+    }
+    win.next()
+}
+
 pub fn Window.close(move win: Window) needs { std.sys.Net } {
     let Window { fd, .. } = move win
     std.sys.Net.close_quiet(move fd)

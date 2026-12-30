@@ -218,6 +218,18 @@ forms: 3
 
 Tools: `open`, `read`, `links`, `click`, `forms`, `fill`, `submit`, `back`, `forward`, `search`, `list_sessions`, `close_session`. Every tool takes an optional `session` id, so each agent keeps its own history. Up to 16 sessions can be open at once. Each session has its own in-memory cookie jar. Add `--profile NAME` to `mcp` or `agent` to keep persistent cookies in a named profile.
 
+### JavaScript
+
+`--js` runs page scripts with [sangre-js](https://github.com/port1991/sangre-js). It is off by default, and without it Sangre behaves as before. The flag works with the window, the command line, `agent`, `mcp` and `bench`.
+
+```console
+$ printf 'open http://127.0.0.1:8000/click-counter.html\nclick #inc\nselect #count\nconsole\nquit\n' | bin/sangre agent --js --allow-private
+```
+
+With `--js`, `click` accepts a CSS selector, and `select SELECTOR` and `console` are available in `agent` and `mcp`. `sangre console URL` prints a page's console output and script errors.
+
+![Click counter after the acceptance sequence](docs/screenshots/js/click-counter.png)
+
 ### Limits
 
 | Option | Default |
@@ -251,9 +263,15 @@ The bench smoke test runs `sangre bench` against a local server:
 python3 tools/bench_smoke.py bin/sangre
 ```
 
+The JavaScript end-to-end test drives the click counter page through the MCP and agent bridges:
+
+```sh
+python3 tools/js_e2e.py bin/sangre
+```
+
 ## Known limitations
 
-- No JavaScript. Sites that build their content with scripts will look empty or incomplete.
+- JavaScript is off unless `--js` is given. With `--js`, sangre-js supports only part of the language and the DOM, so most real sites' scripts stop with errors. Module scripts are skipped, `fetch` is limited to same-origin GET and POST, and the engine has no garbage collector yet.
 - AVIF images are not drawn. Animated GIFs show only the first frame. A page loads at most 64 images.
 - SVG support covers paths, basic shapes, fill, stroke, transforms and `<use>`. SVG text, filters, masks and clip paths are not drawn.
 - At most two background layers are drawn per element.
@@ -272,7 +290,7 @@ python3 tools/bench_smoke.py bin/sangre
 
 ## Roadmap
 
-- **JavaScript:** a from-scratch engine in [sangre-js](https://github.com/port1991/sangre-js). See the [JavaScript engine plan](docs/js-engine-plan.md) and the [DOM binding interface](docs/dom-binding-interface.md).
+- **JavaScript:** wider language and DOM support in [sangre-js](https://github.com/port1991/sangre-js), available now behind `--js`. See the [JavaScript engine plan](docs/js-engine-plan.md) and the [DOM binding interface](docs/dom-binding-interface.md).
 - **v2:** hand JavaScript-heavy sites off to Chrome, so those pages work while the rest stay in Sangre.
 - More complete grid, positioning, pseudo-element and overflow handling
 - Shadows, masks and more transforms

@@ -1,0 +1,414 @@
+namespace sangre.js
+
+/// Steps one script, event or task may run before it is aborted.
+pub const STEPS: u64 = 10000000
+/// Steps charged to a page load by aborted scripts, events, tasks and microtasks.
+pub const LOAD_STEPS: u64 = 60000000
+pub const MAX_SCRIPTS: u64 = 64
+pub const MAX_SCRIPT_BYTES: u64 = 4194304
+/// Virtual time headless mode runs timers for.
+pub const SETTLE_MS: u64 = 1000
+pub const SETTLE_TASKS: u64 = 200
+
+/// One page's realm and host.
+pub struct Page {
+    pub realm: sangre_js.Realm
+    pub host: Host
+    pub aborted: u64 = 0
+    pub errors: u64 = 0
+    pub spent: u64 = 0
+    pub scripts: u64 = 0
+    pub script_bytes: u64 = 0
+    pub last_prevented: bool = false
+    pub origin_ns: u64 = 0
+    pub seen: u64 = 0
+}
+
+pub fn limits() -> sangre_js.binding.Limits { sangre_js.binding.Limits { steps_per_task: STEPS } }
+
+pub fn blank() -> sangre.doc.Document { sangre.doc.from_html("", 0, "") }
+
+pub fn Page.new(move doc: sangre.doc.Document, lim: sangre.net.Limits, width: i64, height: i64) -> Page {
+    let url = doc.url.clone()
+    let host = Host { tree: sangre.dom.Tree.new(move doc), limits: lim, width, height }
+    let realm = sangre_js.Realm.create_realm(mut host, sangre_js.binding.RealmConfig { url: move url, limits: limits() })
+    Page { realm: move realm, host: move host }
+}
+
+/// Creates a realm for doc, runs its scripts and settles pending work.
+pub fn start(move doc: sangre.doc.Document, lim: sangre.net.Limits, mut jar: sangre.cookie.Jar, width: i64, height: i64) -> Page needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
+    let p = Page.new(move doc, lim, width, height)
+    p.origin_ns = std.sys.Clock.now()
+    p.host.wall = sangre.cookie.now_secs()
+    p.host.jar = jar.clone()
+    p.load()
+    p.settle()
+    jar = p.host.jar.clone()
+    p
+}
+
+/// Drops the realm and hands back the document.
+pub fn Page.finish(move p: Page) -> sangre.doc.Document {
+    let Page { host, .. } = move p
+    let Host { tree, .. } = move host
+    let sangre.dom.Tree { doc, .. } = move tree
+    let d = move doc
+    d.title = d.dom.title()
+    d
+}
+
+/// Swaps the page's document with one held elsewhere.
+pub fn Page.swap(mut p: Page, mut doc: sangre.doc.Document) {
+    std.mem.swap(mut p.host.tree.doc, mut doc)
+}
+
+priv fn Page.report(mut p: Page, e: sangre_js.binding.Exception) {
+    p.errors += 1
+    p.host.note("[error] Uncaught ${e.name}: ${e.message}")
+}
+
+priv fn Page.report_all(mut p: Page, es: Vec<sangre_js.binding.Exception>) {
+    for e in es { p.report(e) }
+}
+
+/// Records an aborted engine entry and charges its full step limit to the page budget.
+priv fn Page.abort_note(mut p: Page, what: str) {
+    p.aborted += 1
+    p.spent += STEPS
+    p.host.note("[error] Aborted: $what exceeded the step limit")
+}
+
+priv fn Page.micro(mut p: Page) {
+    let es = p.realm.run_microtasks(mut p.host)
+    p.report_all(es)
+    if p.realm.aborted() { p.abort_note("microtask") }
+}
+
+/// Housekeeping between engine calls.
+priv fn Page.after(mut p: Page) {
+    for cb in p.host.released { p.realm.release_callback(cb) }
+    p.host.released.clear()
+    p.sweep()
+}
+
+/// Destroys detached subtrees that no script wrapper refers to.
+pub fn Page.sweep(mut p: Page) {
+    if p.host.tree.loose.is_empty() { return }
+    let roots = std.mem.take(mut p.host.tree.loose)
+    let held: Vec<bool> = Vec.filled(p.host.tree.slots.len(), false)
+    for id in p.realm.wrapper_nodes() {
+        if p.host.tree.alive(id) { held[id.index.to_u64()] = true }
+    }
+    for n in p.host.tree.pending { held[n] = true }
+    for r in roots {
+        if !p.host.tree.slots[r].alive || p.host.tree.slots[r].attached { continue }
+        let keep = for n in p.host.tree.subtree(r) {
+            if held[n] { break true }
+        } else { false }
+        if keep {
+            p.host.tree.loose.push(r)
+            continue
+        }
+        p.destroy(p.host.tree.id(r))
+    }
+}
+
+/// Destroys a detached subtree now.
+pub fn Page.destroy(mut p: Page, n: sangre_js.binding.NodeId) {
+    if !p.host.tree.alive(n) { return }
+    let dead = p.host.tree.destroy(n.index.to_u64())
+    if dead.is_empty() { return }
+    p.realm.nodes_destroyed(dead)
+    if p.host.listeners.is_empty() { return }
+    let gone: Vec<bool> = Vec.filled(p.host.tree.slots.len(), false)
+    for id in dead { gone[id.index.to_u64()] = true }
+    p.host.listeners.retain { l => !gone[l.node] }
+}
+
+pub fn Page.eval(mut p: Page, source: str, origin: str) -> sangre_js.binding.Completion {
+    let c = p.realm.eval(mut p.host, source, origin)
+    match c {
+        .Value { v } => { let _ = v },
+        .Thrown { e } => p.report(e),
+        .Aborted { why } => {
+            let _ = why
+            p.abort_note(origin)
+        },
+    }
+    p.micro()
+    p.after()
+    c
+}
+
+/// Queues one task and runs it.
+pub fn Page.task(mut p: Page, t: sangre_js.binding.Task, what: str) {
+    if (try p.realm.queue_task(t)) is .Err(_) {
+        p.host.note("[error] the task queue is full")
+        return
+    }
+    let r = p.realm.run_task(mut p.host)
+    p.report_all(r.errors)
+    if r.aborted { p.abort_note(what) }
+    p.after()
+}
+
+pub fn classic(d: sangre.html.Doc, i: u64) -> bool {
+    let t = sangre.text.lower(d.attr_or(i, "type").trim())
+    if t.is_empty() { return true }
+    match t {
+        "text/javascript" | "application/javascript" | "application/x-javascript" | "text/ecmascript" | "application/ecmascript" | "text/jscript" => true,
+        _ => false,
+    }
+}
+
+priv fn Page.script_url(p: Page, i: u64) -> str {
+    let src = p.host.tree.doc.dom.attr_or(i, "src").trim()
+    if src.is_empty() { return "" }
+    sangre.url.resolve(p.host.tree.doc.base, src)
+}
+
+priv fn Page.fetch_script(mut p: Page, url: str) -> Option<str> needs { http.Client, http.HostLookup, std.sys.Clock } {
+    if p.scripts >= MAX_SCRIPTS || p.script_bytes >= MAX_SCRIPT_BYTES {
+        p.host.note("[warn] skipped $url: script limit reached")
+        return .None
+    }
+    let o = sangre.net.Opts { from: p.host.tree.doc.url.clone(), navigation: false }
+    let lim = sangre.net.Limits { timeout_ms: std.num.min(p.host.limits.timeout_ms, 8000), ..p.host.limits }
+    let r = try sangre.net.fetch_with(url, "GET", "", lim, mut p.host.jar, o)
+    match move r {
+        .Ok(f) => {
+            if f.status < 200 || f.status >= 300 {
+                p.host.note("[error] could not load $url: HTTP ${f.status}")
+                return .None
+            }
+            .Some(move f.body)
+        },
+        .Err(e) => {
+            p.host.note("[error] could not load $url: ${e.message()}")
+            .None
+        },
+    }
+}
+
+priv fn Page.budget_left(mut p: Page) -> bool {
+    if p.spent < LOAD_STEPS && p.scripts < MAX_SCRIPTS && p.script_bytes < MAX_SCRIPT_BYTES { return true }
+    false
+}
+
+priv fn Page.external(mut p: Page, url: str, move source: str) needs { http.Client, http.HostLookup, std.sys.Clock } {
+    p.scripts += 1
+    p.script_bytes += source.len()
+    p.task(.Script { source: move source, origin: sangre.text.own(url) }, url)
+    p.inserted()
+}
+
+/// Runs scripts that other scripts inserted.
+pub fn Page.inserted(mut p: Page) needs { http.Client, http.HostLookup, std.sys.Clock } {
+    while !p.host.tree.pending.is_empty() {
+        let n = p.host.tree.pending[0]
+        p.host.tree.pending.drop_front(1)
+        if !p.host.tree.slots[n].alive || !classic(p.host.tree.doc.dom, n) { continue }
+        if !p.budget_left() {
+            p.host.tree.pending.clear()
+            p.host.note("[warn] skipped inserted scripts: script limit reached")
+            return
+        }
+        let url = p.script_url(n)
+        let source = ""
+        let origin = p.host.tree.doc.url.clone()
+        if url.is_empty() {
+            source = p.host.tree.doc.dom.text_of(n)
+        } else {
+            let .Some(s) = p.fetch_script(url) else { continue }
+            source = move s
+            origin = move url
+        }
+        if source.trim().is_empty() { continue }
+        p.scripts += 1
+        p.script_bytes += source.len()
+        p.task(.Script { source: move source, origin: origin.clone() }, origin)
+    }
+}
+
+/// Runs the document's classic scripts in order, then fires the load events.
+pub fn Page.load(mut p: Page) needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
+    let list: Vec<sangre_js.binding.NodeId> = []
+    let later: Vec<sangre_js.binding.NodeId> = []
+    for i in p.host.tree.doc.dom.find_all("script") {
+        p.host.tree.slots[i].started = true
+        let d = p.host.tree.doc.dom
+        if !classic(d, i) || d.ancestor(i, "template").is_some() || d.ancestor(i, "noscript").is_some() { continue }
+        let deferred = d.has_attr(i, "src") && (d.has_attr(i, "defer") || d.has_attr(i, "async"))
+        if deferred { later.push(p.host.tree.id(i)) } else { list.push(p.host.tree.id(i)) }
+    }
+    for n in later { list.push(n) }
+    let urls: Vec<str> = []
+    for n in list {
+        let u = p.script_url(n.index.to_u64())
+        if !u.is_empty() && urls.len() < MAX_SCRIPTS && !urls.contains(u) { urls.push(move u) }
+    }
+    let got: Vec<sangre.net.Fetched> = []
+    if !urls.is_empty() {
+        let o = sangre.net.Opts { from: p.host.tree.doc.url.clone(), navigation: false }
+        let lim = sangre.net.Limits { timeout_ms: std.num.min(p.host.limits.timeout_ms, 8000), ..p.host.limits }
+        got = sangre.net.fetch_many(urls, lim, mut p.host.jar, o)
+    }
+    for n in list {
+        if !p.host.tree.alive(n) { continue }
+        let i = n.index.to_u64()
+        if !p.host.tree.connected(i) { continue }
+        if !p.budget_left() {
+            p.host.note("[warn] skipped the remaining scripts: script limit reached")
+            break
+        }
+        let u = p.script_url(i)
+        if u.is_empty() {
+            let src = p.host.tree.doc.dom.text_of(i)
+            if src.trim().is_empty() { continue }
+            p.scripts += 1
+            p.script_bytes += src.len()
+            let origin = p.host.tree.doc.url.clone()
+            let _ = p.eval(src, origin)
+            p.inserted()
+        } else {
+            let .Ok(k) = try urls.index_of(u) else { continue }
+            if k >= got.len() || got[k].status < 200 || got[k].status >= 300 {
+                p.host.note("[error] could not load $u")
+                continue
+            }
+            let src = got[k].body.clone()
+            p.external(u, move src)
+        }
+    }
+    let _ = p.fire(0, sangre_js.binding.Event { kind: "DOMContentLoaded", cancelable: false })
+    p.inserted()
+    let _ = p.fire(0, sangre_js.binding.Event { kind: "load", bubbles: false, cancelable: false })
+    if p.host.tree.doc.dom.first("body") is .Some(b) {
+        if p.host.tree.doc.dom.has_attr(b, "onload") {
+            let _ = p.fire(b, sangre_js.binding.Event { kind: "load", bubbles: false, cancelable: false })
+        }
+    }
+    p.inserted()
+}
+
+/// Dispatches an event if anyone on the path listens. Returns default_prevented.
+pub fn Page.fire(mut p: Page, node: u64, e: sangre_js.binding.Event) -> bool {
+    if node >= p.host.tree.slots.len() || !p.host.tree.slots[node].alive { return false }
+    let target = node
+    if target != 0 && p.host.tree.doc.dom.nodes[target].kind == .Text && p.host.tree.slots[target].attached {
+        target = p.host.tree.doc.dom.nodes[target].parent
+    }
+    if !p.host.listens(target, e.kind) { return false }
+    let id = p.host.tree.id(target)
+    let d = p.realm.dispatch_event(mut p.host, id, e)
+    p.report_all(d.errors)
+    if d.aborted { p.abort_note("${e.kind} handler") }
+    p.micro()
+    p.after()
+    d.default_prevented
+}
+
+/// Sends a click to node and runs the work it started.
+pub fn Page.click(mut p: Page, node: u64, x: i64, y: i64) -> bool needs { http.Client, http.HostLookup, std.sys.Clock } {
+    p.spent = 0
+    let prevented = p.fire(node, sangre_js.binding.Event { kind: "click", x: x.to_f64(), y: y.to_f64() })
+    p.last_prevented = prevented
+    p.inserted()
+    prevented
+}
+
+/// Runs due timers and pending fetches once. Returns how many tasks ran.
+pub fn Page.pump(mut p: Page) -> u64 needs { http.Client, http.HostLookup, std.sys.Clock } {
+    let ran: u64 = 0
+    p.inserted()
+    let fs = std.mem.replace(mut p.host.fetches, [])
+    for f in fs {
+        let o = sangre.net.Opts { from: p.host.tree.doc.url.clone(), navigation: false, binary: true }
+        let r = try sangre.net.fetch_with(f.url, f.method, f.body, p.host.limits, mut p.host.jar, o)
+        let result: sangre_js.binding.FetchResult = match move r {
+            .Ok(g) => if origin_of(g.url) != origin_of(p.host.tree.doc.url) {
+                .Failed { why: "redirected to another origin" }
+            } else {
+                let redirected = g.url != f.url
+                .Done { response: sangre_js.binding.Response { url: move g.url, status: g.status, headers: [("content-type", move g.ctype)], body: move g.bytes, redirected } }
+            },
+            .Err(e) => .Failed { why: e.message() },
+        }
+        p.task(.FetchDone { id: sangre_js.binding.RequestId { v: f.id }, result: move result }, "fetch")
+        ran += 1
+        p.inserted()
+    }
+    let due: Vec<Timer> = []
+    for t in p.host.timers {
+        if t.due <= p.host.now { due.push(t) }
+    }
+    due.sort_by_key { t => t.due * 1048576 + t.id % 1048576 }
+    for t in due {
+        let k: Option<u64> = .None
+        for j in 0..p.host.timers.len() {
+            if p.host.timers[j].id == t.id { k = .Some(j) }
+        }
+        let .Some(at) = k else { continue }
+        if t.repeat {
+            p.host.timers[at].due = p.host.now + t.delay
+        } else {
+            let _ = p.host.timers.remove(at) ?? continue
+        }
+        let id = sangre_js.binding.TimerId { v: t.id }
+        if t.frame {
+            p.task(.Frame { id, cb: t.cb, time_ms: p.host.now.to_f64() }, "animation frame")
+        } else {
+            p.task(.Timer { id, cb: t.cb }, "timer")
+        }
+        if !t.repeat { p.realm.release_callback(t.cb) }
+        ran += 1
+        p.inserted()
+        if ran >= SETTLE_TASKS { break }
+    }
+    ran
+}
+
+/// Headless loop: runs tasks until nothing one-shot is pending or the budget ends.
+pub fn Page.settle(mut p: Page) needs { http.Client, http.HostLookup, std.sys.Clock } {
+    let end = p.host.now + SETTLE_MS
+    let total: u64 = 0
+    while total < SETTLE_TASKS && p.spent < LOAD_STEPS {
+        total += p.pump()
+        if !p.host.fetches.is_empty() || !p.host.tree.pending.is_empty() {
+            total += 1
+            continue
+        }
+        let next: Option<u64> = .None
+        for t in p.host.timers {
+            if t.repeat || t.frame || t.due > end { continue }
+            if next.is_none() || t.due < (next ?? 0) { next = .Some(t.due) }
+        }
+        let .Some(n) = next else { break }
+        p.host.now = std.num.max(n, p.host.now)
+        total += 1
+    }
+    p.host.tree.doc.title = p.host.tree.doc.dom.title()
+}
+
+/// Live loop step: advances to the wall clock and runs what is due.
+pub fn Page.tick(mut p: Page) -> bool needs { http.Client, http.HostLookup, std.sys.Clock } {
+    let real = (std.sys.Clock.now() - p.origin_ns) / 1000000
+    if real > p.host.now { p.host.now = real }
+    p.spent = 0
+    let before = p.host.tree.revision
+    let _ = p.pump()
+    p.host.tree.revision != before
+}
+
+pub fn Page.busy(p: Page) -> bool {
+    !p.host.timers.is_empty() || !p.host.fetches.is_empty() || !p.host.tree.pending.is_empty()
+}
+
+/// Console output and script errors, one per line.
+pub fn Page.console_text(p: Page) -> str {
+    if p.host.log.is_empty() { return std.text.join(p.output(), "\n") }
+    std.text.join(p.host.log, "\n")
+}
+
+/// What the realm itself collected from console.log.
+pub fn Page.output(p: Page) -> Vec<str> { p.realm.output() }
