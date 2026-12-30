@@ -206,3 +206,30 @@ test "default actions respect preventDefault" {
         assert sangre.agent.js_tools_list().contains("\"console\"")
     }
 }
+
+test "aborted events, tasks and microtasks use up the page budget" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [] }) } {
+        let p = sangre.js.Page.new(sangre.doc.from_html("$HOST/", 200, "<button id=b onclick='try { while(true){} } catch(e) {}'>b</button>"), on(), 800, 600)
+        p.realm.set_limits(sangre_js.binding.Limits { steps_per_task: 20000 })
+        p.load()
+        assert p.aborted == 0 && p.spent == 0
+        let b = by_id(p.host.tree.doc.dom, "b")
+        let _ = p.click(b, 0, 0)
+        assert p.aborted == 1
+        assert p.spent == sangre.js.STEPS
+        p.task(.Script { source: "while(true){}", origin: "task" }, "task")
+        assert p.aborted == 2
+        let _ = p.eval("queueMicrotask(function(){ while(true){} })", "t")
+        assert p.aborted == 3
+        let _ = p.eval("var ok = 1", "t")
+        assert p.aborted == 3
+        for _ in 0..3 { let _ = p.eval("while(true){}", "t") }
+        assert p.aborted == 6
+        assert p.spent == sangre.js.LOAD_STEPS
+        let n = p.scripts
+        let _ = p.eval("var s=document.createElement('script'); s.textContent='ok=2'; document.body.appendChild(s)", "t")
+        p.inserted()
+        assert p.scripts == n
+        assert p.console_text().contains("skipped inserted scripts")
+    }
+}

@@ -1,7 +1,7 @@
 # Sangre DOM binding interface
 
 Status: agreed with sangre-js and implemented in Sangre behind the `--js` flag,
-which is off by default. Sangre pins sangre-js at commit `84d5042`.
+which is off by default. Sangre pins sangre-js at commit `b51a74c`.
 
 This file defines the boundary between the Sangre browser and its JavaScript
 engine, [port1991/sangre-js](https://github.com/port1991/sangre-js). The engine's
@@ -388,12 +388,16 @@ pub struct Event {
 pub struct Dispatched {
     pub default_prevented: bool = false
     pub errors: Vec<Exception> = []
+    /// The step limit stopped a listener.
+    pub aborted: bool = false
 }
 
 pub struct TaskRun {
     pub ran: bool
     pub errors: Vec<Exception> = []
     pub queued: u64 = 0
+    /// The step limit stopped the task or a microtask it started.
+    pub aborted: bool = false
 }
 
 @derive(Copy)
@@ -441,6 +445,12 @@ pub fn Realm.collect<H: Host>(mut r: Realm, host: H) -> Collected
 
 /// Console output collected by the realm.
 pub fn Realm.output(r: Realm) -> Vec<str>
+
+/// Whether the last engine entry was stopped by the step limit.
+pub fn Realm.aborted(r: Realm) -> bool
+
+/// The nodes the realm holds wrappers for.
+pub fn Realm.wrapper_nodes(r: Realm) -> Vec<NodeId>
 
 pub struct Collected {
     pub freed_bytes: u64
@@ -511,13 +521,13 @@ that loop alive.
 - Inline classic scripts run with `eval` and `run_microtasks`. External scripts
   and scripts inserted later run as `Task.Script`. `defer` and `async` scripts
   run after the other scripts. Module scripts are skipped.
-- Each script, event and task gets 10,000,000 steps, and a page load gets
-  60,000,000 in total. In the pinned engine, `eval` reports an exceeded step
-  limit as a thrown `RangeError` and `run_task` drops it for `Task.Script`, so
-  Sangre checks the step counter and reports `Aborted`. `dispatch_event` does
-  not reset the step counter, so Sangre resets it first.
-- After each engine call, Sangre destroys detached subtrees that no wrapper
-  refers to and calls `nodes_destroyed`.
+- Each script, event, task and microtask run gets 10,000,000 steps. JavaScript
+  cannot catch a step-limit stop. Sangre reads it from `Completion.Aborted`,
+  `TaskRun.aborted`, `Dispatched.aborted` and, after `run_microtasks`,
+  `Realm.aborted()`. Each aborted entry charges 10,000,000 steps to a page load,
+  and Sangre stops running further scripts once 60,000,000 are charged.
+- After each engine call, Sangre reads `Realm.wrapper_nodes()`, destroys
+  detached subtrees that no wrapper refers to and calls `nodes_destroyed`.
 - `console.log` reaches `Host.console` and is also kept by `Realm.output()`.
   Sangre adds script errors to the same log.
 - `fetch` is limited to same-origin `GET` and `POST`.

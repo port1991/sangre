@@ -2,7 +2,7 @@ namespace sangre.js
 
 /// Steps one script, event or task may run before it is aborted.
 pub const STEPS: u64 = 10000000
-/// Steps all of a page's scripts may run while it loads.
+/// Steps charged to a page load by aborted scripts, events, tasks and microtasks.
 pub const LOAD_STEPS: u64 = 60000000
 pub const MAX_SCRIPTS: u64 = 64
 pub const MAX_SCRIPT_BYTES: u64 = 4194304
@@ -68,29 +68,24 @@ priv fn Page.report(mut p: Page, e: sangre_js.binding.Exception) {
 }
 
 priv fn Page.report_all(mut p: Page, es: Vec<sangre_js.binding.Exception>) {
-    for e in es {
-        if e.message == "script exceeded the step limit" { continue }
-        p.report(e)
-    }
+    for e in es { p.report(e) }
 }
 
+/// Records an aborted engine entry and charges its full step limit to the page budget.
 priv fn Page.abort_note(mut p: Page, what: str) {
     p.aborted += 1
+    p.spent += STEPS
     p.host.note("[error] Aborted: $what exceeded the step limit")
 }
 
-priv fn Page.over(p: Page) -> bool { p.realm.it.rt.steps > p.realm.it.rt.step_limit }
-
 priv fn Page.micro(mut p: Page) {
-    let was = p.over()
     let es = p.realm.run_microtasks(mut p.host)
     p.report_all(es)
-    if !was && p.over() { p.abort_note("microtask") }
+    if p.realm.aborted() { p.abort_note("microtask") }
 }
 
 /// Housekeeping between engine calls.
 priv fn Page.after(mut p: Page) {
-    p.spent += p.realm.it.rt.steps
     for cb in p.host.released { p.realm.release_callback(cb) }
     p.host.released.clear()
     p.sweep()
@@ -101,7 +96,7 @@ pub fn Page.sweep(mut p: Page) {
     if p.host.tree.loose.is_empty() { return }
     let roots = std.mem.take(mut p.host.tree.loose)
     let held: Vec<bool> = Vec.filled(p.host.tree.slots.len(), false)
-    for (id, _) in p.realm.it.rt.dom.wrappers {
+    for id in p.realm.wrapper_nodes() {
         if p.host.tree.alive(id) { held[id.index.to_u64()] = true }
     }
     for n in p.host.tree.pending { held[n] = true }
@@ -132,10 +127,6 @@ pub fn Page.destroy(mut p: Page, n: sangre_js.binding.NodeId) {
 
 pub fn Page.eval(mut p: Page, source: str, origin: str) -> sangre_js.binding.Completion {
     let c = p.realm.eval(mut p.host, source, origin)
-    if c is .Thrown { e } && p.over() {
-        let _ = e
-        c = .Aborted { why: "step limit" }
-    }
     match c {
         .Value { v } => { let _ = v },
         .Thrown { e } => p.report(e),
@@ -157,7 +148,7 @@ pub fn Page.task(mut p: Page, t: sangre_js.binding.Task, what: str) {
     }
     let r = p.realm.run_task(mut p.host)
     p.report_all(r.errors)
-    if p.over() { p.abort_note(what) }
+    if r.aborted { p.abort_note(what) }
     p.after()
 }
 
@@ -308,11 +299,10 @@ pub fn Page.fire(mut p: Page, node: u64, e: sangre_js.binding.Event) -> bool {
         target = p.host.tree.doc.dom.nodes[target].parent
     }
     if !p.host.listens(target, e.kind) { return false }
-    p.realm.it.rt.steps = 0
     let id = p.host.tree.id(target)
     let d = p.realm.dispatch_event(mut p.host, id, e)
     p.report_all(d.errors)
-    if p.over() { p.abort_note("${e.kind} handler") }
+    if d.aborted { p.abort_note("${e.kind} handler") }
     p.micro()
     p.after()
     d.default_prevented
