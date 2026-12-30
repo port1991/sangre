@@ -1,0 +1,371 @@
+namespace sangre.tests03
+
+priv const HOST: str = "https://93.184.215.14"
+priv const SVG: str = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10' viewBox='0 0 20 10'><rect width='20' height='10' fill='#ff0000'/></svg>"
+
+priv fn route(path: str, ctype: str, body: str) -> http.StubRoute {
+    let h = http.ClientHeaders.new()
+    h.set("content-type", ctype) ?? ()
+    http.StubRoute.any(.Exact { path: sangre.text.own(path) }, .Ok { status: 200, headers: move h, body: std.bytes.of_str(body) })
+}
+
+priv fn html(path: str, body: str) -> http.StubRoute { route(path, "text/html", body) }
+
+priv fn header_refresh() -> http.StubRoute {
+    let h = http.ClientHeaders.new()
+    h.set("content-type", "text/html") ?? ()
+    h.set("refresh", "0; url=/done") ?? ()
+    http.StubRoute.any(.Exact { path: "/hdr" }, .Ok { status: 200, headers: move h, body: std.bytes.of_str("<p>wait</p>") })
+}
+
+priv fn site() -> http.ClientStubConfig {
+    http.ClientStubConfig { routes: [
+        html("/go", "<meta http-equiv='refresh' content='0; url=/done'><p>Redirecting...</p>"),
+        header_refresh(),
+        html("/done", "<p>arrived</p>"),
+        html("/a", "<meta http-equiv='refresh' content='0;url=/b'><p>loop a</p>"),
+        html("/b", "<meta http-equiv='refresh' content='0;url=/a'><p>loop b</p>"),
+        html("/css", "<link rel='stylesheet' href='/s/main.css'><p>x</p>"),
+        route("/s/main.css", "text/css", "@import 'one.css';"),
+        route("/s/one.css", "text/css", "@import url(two.css);"),
+        route("/s/two.css", "text/css", "p { color: #00ff00 }"),
+        html("/bg", "<body style='margin:0'><div style='height:20px;background:url(/r.svg) no-repeat'></div><img src='/r.svg' width='40' height='20'></body>"),
+        route("/r.svg", "image/svg+xml", SVG),
+        route("/r2.svg", "image/svg+xml", SVG),
+        route("/r3.svg", "image/svg+xml", SVG),
+        html("/many", "<link rel='stylesheet' href='/s/two.css'><link rel='stylesheet' href='/s/three.css'><body style='margin:0'><img src='/r.svg' width='20' height='10'><img src='/r2.svg' width='20' height='10'><aside style='position:fixed;right:0;top:0;width:100px;transform:translateX(100%)'><img src='/r3.svg' width='20' height='10'></aside><p>x</p></body>"),
+        route("/s/three.css", "text/css", "p { margin: 0 }"),
+    ] }
+}
+
+priv fn at(p: sangre.layout.Page, t: str) -> u64 {
+    for i in 0..p.items.len() {
+        if p.items[i].op == .Text && p.items[i].text.contains(t) { return i }
+    }
+    0
+}
+
+priv fn lay(f: sangre.font.Fonts, body: str) -> sangre.layout.Page {
+    let doc = sangre.doc.from_html("https://example.org/", 200, "<body style='margin:0'>$body</body>")
+    doc.render(f, 800)
+}
+
+priv fn styles_of(src: str) -> (sangre.doc.Document, sangre.style.Styled) {
+    let doc = sangre.doc.from_html("https://example.org/", 200, sangre.text.own(src))
+    let st = sangre.style.compute(doc.dom, doc.sheet(800), [])
+    (move doc, move st)
+}
+
+priv fn rect_of(p: sangre.layout.Page, color: u32) -> u64 {
+    for i in 0..p.items.len() {
+        if p.items[i].op == .Rect && p.items[i].color == color { return i }
+    }
+    0
+}
+
+priv fn paint(f: sangre.font.Fonts, p: sangre.layout.Page, imgs: sangre.img.Store, w: i64, h: i64) -> sangre.paint.Canvas {
+    let c = sangre.paint.Canvas.new(w, h)
+    sangre.paint.page_with(mut c, f, p, [], imgs, 0, 0, 0)
+    c
+}
+
+priv fn pixel(px: Vec<u8>, w: i64, x: i64, y: i64) -> (u8, u8, u8, u8) {
+    let i = ((y * w + x) * 4).to_u64()
+    (px[i], px[i + 1], px[i + 2], px[i + 3])
+}
+
+priv fn svg_px(src: str, w: i64, h: i64) -> Vec<u8> {
+    let d = sangre.html.parse(src)
+    let id = d.first("svg") ?? 0
+    sangre.svg.render(d, id, w, h, [], sangre.svg.id_map(d))
+}
+
+test "gradients parse and paint" {
+    let l = sangre.bg.shorthand("linear-gradient(90deg, #ff0000, #0000ff)", 16, 800)
+    assert l.kind == .Linear && l.stops.len() == 2 && l.angle == 90.0
+    assert l.sample(0.0).0 == 0xff0000
+    assert l.sample(1.0).0 == 0x0000ff
+    let r = sangre.bg.shorthand("radial-gradient(circle at 20% 30%, white, black)", 16, 800)
+    assert r.kind == .Radial && r.cx == 0.2 && r.cy == 0.3
+    let f = sangre.font.load()
+    let p = lay(f, "<div style='height:40px;background:linear-gradient(to bottom, #ff0000, #0000ff)'></div>")
+    let c = paint(f, p, sangre.img.Store {}, 100, 40)
+    assert (c.px[0] >> 16) > 240
+    assert (c.px[39 * 100] & 255) > 240
+}
+
+test "background images size, position and repeat" {
+    let l = sangre.bg.shorthand("#fff url(a.png) no-repeat center / contain", 16, 800)
+    assert l.kind == .Image && l.url == "a.png"
+    assert !l.repeat_x && !l.repeat_y
+    assert l.fit == .Contain
+    assert l.tile(200, 100, 50, 50) == (100, 100)
+    assert sangre.bg.offset(l.x, 200, 100) == 50
+    let m = sangre.bg.Layer {}
+    m.set_size("cover", 16, 800)
+    assert m.tile(200, 100, 50, 50) == (200, 200)
+    assert sangre.css.absolutize("url(../i/a.png)", "https://example.org/css/x.css") == "url(\"https://example.org/i/a.png\")"
+}
+
+test "svg and background images load" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+        let jar = sangre.cookie.Jar {}
+        let lim = sangre.net.Limits {}
+        let doc = sangre.session.load_with("$HOST/bg", "GET", "", lim, true, mut jar, "")?
+        let f = sangre.font.load()
+        let p = sangre.session.render_full(mut doc, mut f, 800, 600, lim, mut jar)
+        assert doc.images.ready() == 1
+        let c = paint(f, p, doc.images, 100, 50)
+        assert c.px[5 * 100 + 5] == 0xff0000
+        assert c.px[30 * 100 + 5] == 0xff0000
+    }
+}
+
+test "subresources load together and offscreen images wait" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+        let jar = sangre.cookie.Jar {}
+        let lim = sangre.net.Limits {}
+        let doc = sangre.session.load_with("$HOST/many", "GET", "", lim, true, mut jar, "")?
+        assert doc.css.len() == 2
+        assert doc.css[0].contains("color") && doc.css[1].contains("margin")
+        let f = sangre.font.load()
+        let _ = sangre.session.render_full(mut doc, mut f, 800, 600, lim, mut jar)
+        assert doc.images.ready() == 2
+        assert doc.images.entries[2].state == .Pending
+        let o = sangre.net.Opts { from: "$HOST/", navigation: false, binary: true }
+        let got = sangre.net.fetch_many(["http://127.0.0.1/x", "$HOST/r.svg"], lim, mut jar, o)
+        assert got.len() == 2 && got[0].status == 0 && got[1].status == 200
+    }
+}
+
+test "svg paths, shapes and transforms" {
+    let subs = sangre.svg.path("M0 0 L10 0 H20 V10 C20 15 10 15 10 10 S0 5 0 10 Q5 20 10 20 T20 20 A5 5 0 0 1 30 20 Z", sangre.svg.Mat {})
+    assert subs.len() == 1 && subs[0].closed && subs[0].pts.len() > 10
+    let m = sangre.svg.parse_transform("translate(10 5) scale(2)")
+    assert m.x(1.0, 1.0) == 12.0 && m.y(1.0, 1.0) == 7.0
+    let px = svg_px("<svg viewBox='0 0 10 10'><rect width='5' height='10' fill='#00ff00'/><circle cx='7.5' cy='5' r='2' fill='blue'/></svg>", 40, 40)
+    assert pixel(px, 40, 5, 20) == (0, 255, 0, 255)
+    assert pixel(px, 40, 30, 20) == (0, 0, 255, 255)
+    assert pixel(px, 40, 30, 2).3 == 0
+    let q = svg_px("<svg viewBox='0 0 10 10'><g transform='translate(5,0)'><polygon points='0,0 5,0 5,10 0,10' fill='red'/></g><line x1='0' y1='5' x2='4' y2='5' stroke='black' stroke-width='2'/></svg>", 40, 40)
+    assert pixel(q, 40, 30, 20) == (255, 0, 0, 255)
+    assert pixel(q, 40, 8, 20) == (0, 0, 0, 255)
+    assert pixel(q, 40, 8, 4).3 == 0
+    let u = svg_px("<svg viewBox='0 0 10 10'><defs><rect id='r' width='10' height='10' fill='red'/></defs><use href='#r'/></svg>", 10, 10)
+    assert pixel(u, 10, 5, 5) == (255, 0, 0, 255)
+    let d = sangre.html.parse("<svg width='1in' height='2in'></svg>")
+    assert sangre.svg.intrinsic(d, d.first("svg") ?? 0) == (96, 192)
+}
+
+test "inline svg is laid out and styled" {
+    let f = sangre.font.load()
+    let p = lay(f, "<style>svg rect { fill: #0000ff }</style><svg width='20' height='20' style='display:block'><rect width='20' height='20' fill='red'/></svg>")
+    assert p.svgs.len() == 1
+    let c = paint(f, p, sangre.img.Store {}, 40, 40)
+    assert c.px[10 * 40 + 10] == 0x0000ff
+    assert sangre.img.data_url("data:image/svg+xml,%3Csvg%3E%3C/svg%3E") is .Some(_)
+}
+
+test "sticky positioning follows scroll inside its parent" {
+    let f = sangre.font.load()
+    let p = lay(f, "<div style='height:50px'></div><div style='height:400px'><div style='position:sticky;top:10px;height:20px;background:#ff0000'>s</div></div><div style='height:1000px'></div>")
+    assert p.stickies.len() == 1
+    let s = p.stickies[0]
+    assert s.offset(0) == 0
+    assert s.offset(100) == 60
+    assert s.offset(2000) == 380
+    let c = sangre.paint.Canvas.new(100, 100)
+    sangre.paint.page_with(mut c, f, p, [], sangre.img.Store {}, 0, 0, 100)
+    assert c.px[15 * 100 + 90] == 0xff0000
+}
+
+test "grid rows, placement and auto rows" {
+    let f = sangre.font.load()
+    let p = lay(f, "<div style='display:grid;grid-template-columns:100px 100px;grid-template-rows:50px 70px;grid-auto-rows:30px'><div>a</div><div>b</div><div>c</div><div>d</div><div>e</div><div>f</div><div>g</div></div>")
+    assert p.items[at(p, "c")].y == 50
+    assert p.items[at(p, "e")].y == 120
+    assert p.items[at(p, "g")].y == 150
+    let q = lay(f, "<div style='display:grid;grid-template-columns:100px 100px;grid-template-rows:40px 40px'><div style='grid-row:2;grid-column:2'>low</div><div style='grid-row:1 / 3;grid-column:1;background:#00ff00'>tall</div></div>")
+    assert q.items[at(q, "low")].y == 40 && q.items[at(q, "low")].x == 100
+    assert q.items[rect_of(q, 0x00ff00)].h == 80
+    let r = lay(f, "<div style='display:grid;grid-template-columns:100px 100px;grid-template-rows:20px 20px;grid-auto-flow:column'><div>one</div><div>two</div><div>three</div></div>")
+    assert r.items[at(r, "two")].y == 20 && r.items[at(r, "three")].x == 100
+}
+
+test "refresh redirects are followed with a cap" {
+    assert sangre.session.refresh_target("https://example.org/a", "0; url=/b") == "https://example.org/b"
+    assert sangre.session.refresh_target("https://example.org/a", "60; url=/b") == ""
+    assert sangre.session.refresh_target("https://example.org/a", "0; url=javascript:alert(1)") == ""
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+        let lim = sangre.net.Limits {}
+        let jar = sangre.cookie.Jar {}
+        let d = sangre.session.load_with("$HOST/go", "GET", "", lim, false, mut jar, "")?
+        assert d.url == "$HOST/done"
+        let h = sangre.session.load_with("$HOST/hdr", "GET", "", lim, false, mut jar, "")?
+        assert h.url == "$HOST/done"
+        let l = sangre.session.load_with("$HOST/a", "GET", "", lim, false, mut jar, "")?
+        assert l.url == "$HOST/b"
+    }
+}
+
+test "nested css imports load" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+        let jar = sangre.cookie.Jar {}
+        let d = sangre.session.load_with("$HOST/css", "GET", "", sangre.net.Limits {}, true, mut jar, "")?
+        assert d.css.len() == 3
+    }
+}
+
+test "css nesting, root rem and scoped custom properties" {
+    let (d, st) = styles_of("<html><head><style>:root{font-size:10px} .a{color:red; .b{width:2rem;color:var(--c)}} .x{--c:#00ff00} .y{--c:#0000ff}</style></head><body><div class='a x'><p class='b'>1</p></div><div class='a y'><p class='b'>2</p></div></body></html>")
+    let ps = d.dom.find_all("p")
+    assert st.styles[ps[0]].width == (.Px { v: 20 })
+    assert st.styles[ps[0]].color == 0x00ff00
+    assert st.styles[ps[1]].color == 0x0000ff
+}
+
+test "selectors and modern colors" {
+    let (d, st) = styles_of("<style>li:nth-of-type(2){color:red} input:checked{color:blue} p:empty{height:5px} .m{color:oklch(100% 0 0)} .n{color:color-mix(in srgb, #ff0000 50%, #0000ff)}</style><ul><li>a</li><li>b</li></ul><input type='checkbox' checked><p></p><div class='m'>m</div><div class='n'>n</div>")
+    let li = d.dom.find_all("li")
+    assert st.styles[li[1]].color == 0xff0000 && st.styles[li[0]].color != 0xff0000
+    assert st.styles[d.dom.first("input") ?? 0].color == 0x0000ff
+    assert st.styles[d.dom.first("p") ?? 0].height == (.Px { v: 5 })
+    let dv = d.dom.find_all("div")
+    assert (st.styles[dv[0]].color >> 16) > 250
+    let mix = st.styles[dv[1]].color
+    assert (mix >> 16) > 100 && (mix & 255) > 100
+    assert sangre.css.length("clamp(50%, 100px, 100%)", 16, 1000) == .Some(.Pct { v: 50 })
+    assert sangre.css.number("calc(1.5 / 1)") == .Some(1.5)
+}
+
+test "floats without width and clearfix" {
+    let f = sangre.font.load()
+    let p = lay(f, "<div style='float:right;background:#ff0000'>side</div><div>main</div>")
+    let s = p.items[rect_of(p, 0xff0000)]
+    assert s.x + s.w == 800 && s.w < 100
+    assert p.items[at(p, "main")].y == 0
+    let q = lay(f, "<style>.m::before{content:'';display:block;clear:both}</style><div style='float:left;width:100px;height:50px'></div><div class='m'>menu</div>")
+    assert q.items[at(q, "menu")].y == 50
+    let r = lay(f, "<a href='/'><span style='float:left;width:100px;height:30px;background:#00ff00'></span></a><div>next</div>")
+    assert r.items[at(r, "next")].x == 100
+}
+
+test "inline blocks, transforms and auto margins" {
+    let f = sangre.font.load()
+    let p = lay(f, "<div>before <span style='display:inline-block'><div>inner</div></span> after</div>")
+    assert p.items[at(p, "inner")].y == p.items[at(p, "before")].y
+    assert p.items[at(p, "after")].x > p.items[at(p, "inner")].x
+    let t = lay(f, "<div style='width:100px;transform:translateX(50%)'>moved</div>")
+    assert t.items[at(t, "moved")].x == 50
+    let m = lay(f, "<div style='display:flex'><div>l</div><div style='margin-left:auto;width:100px'>r</div></div>")
+    assert m.items[at(m, "r")].x == 700
+    let g = lay(f, "<div style='display:flex;flex-wrap:wrap;width:600px'><div style='flex:1 0;min-width:50%'>one</div><div style='flex:1 1 200px'>two</div></div>")
+    assert g.items[at(g, "two")].y == g.items[at(g, "one")].y && g.items[at(g, "two")].x >= 300
+}
+
+test "borders, radius, aspect ratio and text clipping" {
+    let f = sangre.font.load()
+    let p = lay(f, "<div style='border-bottom:2px solid #ff0000;height:20px'></div>")
+    let b = p.items[rect_of(p, 0xff0000)]
+    assert b.h == 2 && b.w == 800
+    let r = lay(f, "<div style='width:100px;aspect-ratio:2;background:#0000ff;border-radius:10px'></div>")
+    let k = r.items[rect_of(r, 0x0000ff)]
+    assert k.h == 50 && k.radius == 10
+    let c = paint(f, r, sangre.img.Store {}, 100, 50)
+    assert c.px[0] == 0xffffff && c.px[25 * 100 + 50] == 0x0000ff
+    let (d, st) = styles_of("<h1 style='background:linear-gradient(#ff0000,#0000ff);background-clip:text'>x</h1>")
+    let h = st.styles[d.dom.first("h1") ?? 0]
+    assert h.bg_id == 0 && h.color == 0xff0000
+}
+
+test "tables, line height and styled buttons" {
+    let f = sangre.font.load()
+    let p = lay(f, "<table style='width:600px'><tr><td style='width:20px'>a</td><td>wide cell</td></tr></table>")
+    assert p.items[at(p, "wide")].x < 40
+    let s = sangre.style.Style { size: 40, line: 20 }
+    assert s.line_h() == 20
+    let q = lay(f, "<button style='display:flex;background:none;border:0;padding:0;margin:0'><svg width='10' height='10'><rect width='10' height='10'/></svg>go</button>")
+    assert q.svgs.len() == 1
+    assert q.items[at(q, "go")].x >= 10
+    let z = lay(f, "<div style='position:relative;z-index:0;height:20px'><div style='position:absolute;z-index:-1;top:0;left:0;width:20px;height:20px;background:#ff0000'></div>top</div>")
+    assert rect_of(z, 0xff0000) < at(z, "top")
+}
+
+test "per-side borders and transparent borders" {
+    let (d, st) = styles_of("<div style='border-top:4px solid red;border-left:2px solid blue;border-bottom:3px solid transparent'>x</div>")
+    let s = st.styles[d.dom.first("div") ?? 0]
+    assert s.bt == 4 && s.bl == 2 && s.bb == 3 && s.br == 0
+    assert s.ct == 0xff0000 && s.cl == 0x0000ff
+    assert s.cb >= 0x1000000
+    let f = sangre.font.load()
+    let p = lay(f, "<div style='border-top:4px solid red;border-left:2px solid blue'>x</div>")
+    let t = p.items[at(p, "x")]
+    assert t.x == 2 && t.y == 4
+    assert sangre.css.length("12pt", 16, 1000) == .Some(.Px { v: 16 })
+}
+
+test "generated content and counters" {
+    let (d, st) = styles_of("<style>ol{counter-reset:n} li{counter-increment:n} li::before{content:counter(n) ') '} li::after{content:'\\2192'} i::before{content:'\\f019'}</style><ol><li>a</li><li>b</li></ol><i></i>")
+    let li = d.dom.find_all("li")
+    let g = st.gens[st.styles[li[1]].gen_b - 1]
+    assert g.text == "2) "
+    assert st.gens[st.styles[li[0]].gen_a - 1].text == "\u{2192}"
+    let ic = st.gens[st.styles[d.dom.first("i") ?? 0].gen_b - 1]
+    assert ic.style.icon
+    let f = sangre.font.load()
+    let p = lay(f, "<style>p::before{content:'Q: '}</style><p>why</p>")
+    assert p.items[at(p, "why")].text == "Q: why"
+}
+
+test "cascade layers and cdata" {
+    let (d, st) = styles_of("<style><![CDATA[ @layer one, two; @layer two { p { color: blue } } @layer one { #x { color: red } } span { color: green } @layer two { span.k { color: red } } ]]></style><p id='x'>a</p><span class='k'>b</span>")
+    assert st.styles[d.dom.first("p") ?? 0].color == 0x0000ff
+    assert st.styles[d.dom.first("span") ?? 0].color == 0x008000
+}
+
+test "margin collapsing through parents and empty blocks" {
+    let f = sangre.font.load()
+    let p = lay(f, "<div style='margin:20px 0'></div><div>a</div>")
+    assert p.items[at(p, "a")].y == 20
+    let q = lay(f, "<div style='margin-top:100px'><div><div style='margin-top:28px'>b</div></div></div>")
+    assert q.items[at(q, "b")].y == 100
+    let r = lay(f, "<div><div style='margin-top:30px'>c</div></div>")
+    assert r.items[at(r, "c")].y == 30
+}
+
+test "percentage floats, pulled sidebars and list markers" {
+    let f = sangre.font.load()
+    let p = lay(f, "<div style='float:left;width:50%;height:10px;background:#ff0000'></div>")
+    assert p.items[rect_of(p, 0xff0000)].w == 400
+    let q = lay(f, "<div style='float:left;width:100%'><div style='margin-right:200px'>main</div></div><div style='float:left;width:200px;margin-left:-200px'>side</div>")
+    assert q.items[at(q, "side")].x == 600 && q.items[at(q, "side")].y == 0
+    let r = lay(f, "<ul><li style='padding-left:20px'>item</li></ul>")
+    assert r.items[at(r, "•")].x < 40
+    let w = lay(f, "<div style='overflow:hidden'><div style='width:200%'><div style='float:left;width:50%;height:10px;background:#00ff00'></div><div style='float:left;width:50%;height:10px;background:#0000ff'></div></div></div>")
+    assert w.items[rect_of(w, 0x00ff00)].w == 800
+    assert w.items[rect_of(w, 0x0000ff)].w == 0
+}
+
+test "stacked backgrounds, line clamp and wrapping" {
+    let f = sangre.font.load()
+    let p = lay(f, "<div style='height:20px;background-image:linear-gradient(#ff0000,#0000ff),linear-gradient(#00ff00,#000000)'></div>")
+    let backs: u64 = 0
+    for it in p.items { if it.op == .Back { backs += 1 } }
+    assert backs == 2
+    let q = lay(f, "<div style='width:60px;display:-webkit-box;-webkit-line-clamp:2;overflow:hidden'>one two three four five six seven eight nine ten</div><div>after</div>")
+    assert q.items[at(q, "after")].y < 50
+    let r = lay(f, "<div style='width:60px;white-space:pre-wrap'>alpha beta gamma delta</div>")
+    assert r.items[at(r, "delta")].y > r.items[at(r, "alpha")].y
+    let z = lay(f, "<header style='position:fixed;top:0;left:0;width:100%;height:40px;background:#0000ff;z-index:100'><div style='position:absolute;top:0;left:0;width:10px;height:10px;background:#ff0000'></div></header>")
+    assert rect_of(z, 0xff0000) > rect_of(z, 0x0000ff)
+}
+
+test "object-fit contain and padded zero-height boxes" {
+    let f = sangre.font.load()
+    let s = sangre.style.Style { img: 1, img_w: 100, img_h: 100, width: .Px { v: 400 }, height: .Px { v: 50 }, max_width: .Px { v: 100 }, contain: true }
+    let (w, h) = sangre.layout.image_size(s, 800)
+    assert w == 100 && h == 50
+    let p = lay(f, "<h1 style='margin:0;height:0;padding-top:40px;overflow:hidden;background:#ff0000'>hidden</h1>")
+    assert p.items[rect_of(p, 0xff0000)].h == 40
+    assert p.items[at(p, "hidden")].h == 0
+}

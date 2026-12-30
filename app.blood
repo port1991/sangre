@@ -138,7 +138,7 @@ priv fn App.jump(mut a: App, frag: str) {
     }
 }
 
-pub fn App.go(mut a: App, url: str, method: str, body: str) needs { http.Client, http.HostLookup, std.sys.Clock } {
+pub fn App.go(mut a: App, url: str, method: str, body: str) needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
     if url.starts_with("sangre:") {
         a.show(sangre.doc.from_html(url, 200, sangre.pages.internal(url, a.store)), "")
         return
@@ -211,7 +211,7 @@ priv fn buttons(w: i64) -> Vec<Btn> {
     [Btn { x: 8, w: 32 }, Btn { x: 42, w: 32 }, Btn { x: 76, w: 32 }, Btn { x: 110, w: 32 }, Btn { x: w - 150, w: 32 }, Btn { x: w - 116, w: 32 }, Btn { x: w - 82, w: 32 }, Btn { x: w - 48, w: 40 }]
 }
 
-pub fn App.click(mut a: App, x: i64, y: i64) needs { http.Client, http.HostLookup, std.sys.Clock } {
+pub fn App.click(mut a: App, x: i64, y: i64) needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
     if y < TAB_H {
         let tw = a.tab_w()
         let i = (x / tw).to_u64()
@@ -251,7 +251,7 @@ pub fn App.click(mut a: App, x: i64, y: i64) needs { http.Client, http.HostLooku
     a.activate(node)
 }
 
-pub fn App.reload(mut a: App, u: str) needs { http.Client, http.HostLookup, std.sys.Clock } {
+pub fn App.reload(mut a: App, u: str) needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
     let at = a.tabs[a.cur].session.at
     let d = if u.starts_with("sangre:") {
         sangre.doc.from_html(u, 200, sangre.pages.internal(u, a.store))
@@ -273,7 +273,7 @@ pub fn App.reload(mut a: App, u: str) needs { http.Client, http.HostLookup, std.
 }
 
 /// Loads the current page's web fonts and the images near the viewport.
-pub fn App.load_media(mut a: App) -> bool needs { http.Client, http.HostLookup, std.sys.Clock } {
+pub fn App.load_media(mut a: App) -> bool needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
     if !a.media { return false }
     let t = a.cur
     let at = a.tabs[t].session.at
@@ -296,12 +296,13 @@ pub fn App.load_media(mut a: App) -> bool needs { http.Client, http.HostLookup, 
     changed || got
 }
 
-pub fn App.lazy_images(mut a: App) -> bool needs { http.Client, http.HostLookup, std.sys.Clock } {
+pub fn App.lazy_images(mut a: App) -> bool needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
     if !a.media || a.tabs[a.cur].reader { return false }
     let t = a.cur
     let at = a.tabs[t].session.at
     let top = a.tabs[t].scroll
     let vh = a.view_h()
+    a.tabs[t].session.history[at].add_backgrounds(mut a.tabs[t].page, top, top + vh * 2)
     let want = sangre.session.wanted_images(a.tabs[t].session.history[at], a.tabs[t].page, top, top + vh * 2, 24)
     if want.is_empty() { return false }
     let _ = sangre.session.fetch_images(mut a.tabs[t].session.history[at], want, 24, a.limits, mut a.jar)
@@ -309,7 +310,7 @@ pub fn App.lazy_images(mut a: App) -> bool needs { http.Client, http.HostLookup,
     true
 }
 
-priv fn App.activate(mut a: App, node: u64) needs { http.Client, http.HostLookup, std.sys.Clock } {
+priv fn App.activate(mut a: App, node: u64) needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
     let at = a.tabs[a.cur].session.at
     if a.tabs[a.cur].view is .Some(v) {
         let n = node
@@ -360,7 +361,7 @@ priv fn App.activate(mut a: App, node: u64) needs { http.Client, http.HostLookup
     }
 }
 
-priv fn App.submit_from(mut a: App, node: u64) needs { http.Client, http.HostLookup, std.sys.Clock } {
+priv fn App.submit_from(mut a: App, node: u64) needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
     let at = a.tabs[a.cur].session.at
     let d = a.tabs[a.cur].session.history[at]
     let .Some(f) = d.dom.ancestor(node, "form") else { return }
@@ -388,7 +389,7 @@ priv fn printable(sym: u32) -> bool { (sym >= 32 && sym < 127) || (sym >= 160 &&
 @derive(Copy)
 pub struct Mods { pub ctrl: bool = false, pub alt: bool = false, pub shift: bool = false }
 
-pub fn App.key(mut a: App, sym: u32, m: Mods) needs { http.Client, http.HostLookup, std.sys.Clock } {
+pub fn App.key(mut a: App, sym: u32, m: Mods) needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
     let ctrl = m.ctrl
     let alt = m.alt
     let shift = m.shift
@@ -551,7 +552,7 @@ pub fn App.draw(a: App, mut c: sangre.paint.Canvas) {
     c.line(f, small, a.w - f.width(small, brand) - 8, a.h - FOOT, FOOT, brand, DIM)
 }
 
-pub fn run(start: str, limits: sangre.net.Limits) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn run(start: str, limits: sangre.net.Limits) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let icon = sangre.font.unpack(sangre.data.ICON)
     let .Some(win) = sangre.x11.open("Sangre", 1200, 820, icon) else {
         std.sys.Stdio.eprintln("sangre: could not open an X11 window (is DISPLAY set?)")

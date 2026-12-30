@@ -1,6 +1,6 @@
 # Sangre DOM binding interface
 
-Status: agreed with sangre-js. Nothing here is implemented in Sangre 0.2.
+Status: agreed with sangre-js. Nothing here is implemented in Sangre 0.3.
 
 This file defines the boundary between the Sangre browser and its JavaScript
 engine, [port1991/sangre-js](https://github.com/port1991/sangre-js). The engine's
@@ -184,6 +184,27 @@ are computed lazily: at the next frame, or immediately when script reads
 property. Those reads go through `metrics` or `computed_style`, which run the
 pass synchronously and return. Dirty state lives in Sangre, so the engine does
 not need to report it back.
+
+### Notes for Sangre 0.3
+
+The signatures above are unchanged. Sangre 0.3 adds rendering features that
+these calls will observe once the binding is implemented:
+
+- Inline SVG elements are ordinary `NodeKind.Element` nodes. Sangre's HTML
+  parser stores tag and attribute names in lowercase, so `viewBox` is stored
+  as `viewbox` and `linearGradient` as `lineargradient`. The binding should
+  restore the SVG spelling when it reports these names to script.
+- `computed_style` can report the properties added in 0.3: `background-image`,
+  `background-size`, `background-position`, `background-repeat`,
+  `grid-template-rows`, `grid-row`, `grid-auto-rows`, `transform`,
+  `aspect-ratio`, `border-radius`, `fill` and `stroke`. Background images are
+  reported with absolute URLs.
+- `metrics` for sticky and transformed elements includes their current offset.
+- `computed_style` can also report `border-spacing`, `border-collapse`,
+  `table-layout`, `word-spacing`, `vertical-align`, `direction` and
+  `object-fit`. Each border side has its own width and color.
+- `::before` and `::after` content is generated during styling and is not part
+  of the DOM tree.
 
 ### Events
 

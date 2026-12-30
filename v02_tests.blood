@@ -98,7 +98,7 @@ test "images are sized and painted" {
 }
 
 test "images load lazily" {
-    provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
         let jar = sangre.cookie.Jar {}
         let lim = sangre.net.Limits {}
         let doc = sangre.session.load_with("$HOST/pics", "GET", "", lim, true, mut jar, "")?
@@ -156,7 +156,7 @@ test "cookie expiry and SameSite" {
 }
 
 test "sessions keep their own cookies" {
-    provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
         let b = sangre.agent.Bridge { limits: sangre.net.Limits {} }
         assert b.call("open", sangre.agent.Args { session: "one", url: "$HOST/login" }).ok
         assert b.call("open", sangre.agent.Args { session: "two", url: "$HOST/me" }).ok
@@ -170,7 +170,7 @@ test "sessions keep their own cookies" {
 }
 
 test "cookie profiles persist" {
-    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, http.LiteralLookup, http.Client.Stub(site()) } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, http.LiteralLookup, http.Client.Stub(site()) } {
         let b = sangre.agent.bridge(sangre.net.Limits {}, "work")
         assert b.call("open", sangre.agent.Args { url: "$HOST/login" }).ok
         b.persist()
@@ -274,7 +274,7 @@ test "woff and woff2 web fonts" {
     }
     let faces = sangre.css.font_faces("@font-face { font-family: 'Fancy'; font-weight: 700; src: url(a.woff) format('woff'), url(a.woff2) format('woff2') }")
     assert faces.len() == 1 && faces[0].family == "fancy" && faces[0].url == "a.woff2" && faces[0].bold
-    provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
         let jar = sangre.cookie.Jar {}
         let lim = sangre.net.Limits {}
         let doc = sangre.session.load_with("$HOST/font", "GET", "", lim, true, mut jar, "")?
@@ -304,7 +304,7 @@ test "bench options and summary" {
     assert r.time_to_render_ms == .None && r.errors.len() == 1
     let rep = sangre.bench.Report { options: sangre.bench.options(sangre.bench.Config {}), results: [move r] }
     let js = std.json.encode(rep)
-    assert js.contains("\"schema\":1") && js.contains("\"version\":\"0.2.0\"") && js.contains("\"hardware\"")
+    assert js.contains("\"schema\":1") && js.contains("\"version\":\"0.3.0\"") && js.contains("\"hardware\"")
     assert (std.json.decode<sangre.bench.Report>(js) ?? sangre.bench.Report { options: sangre.bench.options(sangre.bench.Config {}) }).results.len() == 1
     let hw = sangre.bench.Hardware {}
     sangre.bench.parse_cpuinfo("processor : 0\nmodel name : Fast CPU\nprocessor : 1\n", mut hw)
@@ -316,7 +316,7 @@ test "bench options and summary" {
 }
 
 test "bench measures a page" {
-    provide { std.sys.Clock.Fixed, std.sys.MemFs, http.LiteralLookup, http.Client.Stub(site()) } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, std.sys.MemFs, http.LiteralLookup, http.Client.Stub(site()) } {
         let s = sangre.bench.measure("$HOST/pics", "render", 400, 300, sangre.net.Limits {}, true)
         assert s.ok && s.status == 200 && s.images == 1 && s.bytes_fetched > 0
         assert s.time_to_text_ms is .Some(_) && s.time_to_render_ms is .Some(_)

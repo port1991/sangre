@@ -41,6 +41,51 @@ pub fn Canvas.fill(mut c: Canvas, x: i64, y: i64, w: i64, h: i64, color: u32) {
     }
 }
 
+/// Horizontal inset of row dy from the top of a rounded box.
+pub fn corner(dy: i64, h: i64, r: i64) -> i64 {
+    let e = std.num.min(dy, h - 1 - dy)
+    if e >= r { return 0 }
+    let t = (r - e).to_f64() - 0.5
+    let q = (r * r).to_f64() - t * t
+    if q <= 0.0 { return r }
+    r - (q.sqrt() + 0.5).floor().to_i64()
+}
+
+pub fn Canvas.rounded(mut c: Canvas, x: i64, y: i64, w: i64, h: i64, color: u32, radius: i64) {
+    let r = std.num.min(radius, std.num.min(w, h) / 2)
+    if r <= 1 { c.fill(x, y, w, h, color); return }
+    c.fill(x, y + r, w, h - 2 * r, color)
+    for k in 0..r {
+        let i = corner(k, h, r)
+        c.fill(x + i, y + k, w - 2 * i, 1, color)
+        c.fill(x + i, y + h - 1 - k, w - 2 * i, 1, color)
+    }
+}
+
+/// Paints a background layer and restores the pixels outside its rounded corners.
+pub fn Canvas.back_rounded(mut c: Canvas, l: sangre.bg.Layer, imgs: sangre.img.Store, x: i64, y: i64, w: i64, h: i64, radius: i64) {
+    let r = std.num.min(radius, std.num.min(w, h) / 2)
+    if r <= 1 { c.back(l, imgs, x, y, w, h); return }
+    let at: Vec<u64> = []
+    let was: Vec<u32> = []
+    for k in 0..r {
+        let i = corner(k, h, r)
+        for yy in [y + k, y + h - 1 - k] {
+            if yy < c.cy0 || yy >= c.cy1 { continue }
+            for j in 0..i {
+                for xx in [x + j, x + w - 1 - j] {
+                    if xx < c.cx0 || xx >= c.cx1 { continue }
+                    let p = (yy * c.w + xx).to_u64()
+                    at.push(p)
+                    was.push(c.px[p])
+                }
+            }
+        }
+    }
+    c.back(l, imgs, x, y, w, h)
+    for k in 0..at.len() { c.px[at[k]] = was[k] }
+}
+
 pub fn Canvas.frame(mut c: Canvas, x: i64, y: i64, w: i64, h: i64, color: u32) {
     c.fill(x, y, w, 1, color)
     c.fill(x, y + h - 1, w, 1, color)
@@ -59,17 +104,18 @@ priv fn blend(dst: u32, src: u32, a: u32) -> u32 {
 
 /// Draws text with its baseline at base.
 pub fn Canvas.text(mut c: Canvas, f: sangre.font.Fonts, slot: u64, x: i64, base: i64, s: str, color: u32, italic: bool) {
-    let pen = x
+    let acc = x * 64
     let i: u64 = 0
     while i < s.len() {
         let (ch, l) = sangre.text.scalar_at(s, i)
         i += l
         if ch == 9 {
-            pen += f.adv(slot, 32) * 4
+            acc += f.adv64(slot, 32) * 4
             continue
         }
         if ch < 32 || sangre.font.invisible(ch) { continue }
         let g = c.glyphs.get(f, slot, ch)
+        let pen = (acc + 32) / 64
         if pen > c.cx1 { break }
         if g.w > 0 && pen + g.x + g.w >= c.cx0 {
             for gy in 0..g.h {
@@ -88,7 +134,7 @@ pub fn Canvas.text(mut c: Canvas, f: sangre.font.Fonts, slot: u64, x: i64, base:
                 }
             }
         }
-        pen += g.adv
+        acc += g.adv64
     }
 }
 
@@ -123,6 +169,10 @@ pub fn Canvas.rgba(mut c: Canvas, e: sangre.img.Entry, x: i64, y: i64, w: i64, h
     let y0 = std.num.max(y, c.cy0)
     let y1 = std.num.min(y + h, c.cy1)
     if x0 >= x1 || y0 >= y1 { return }
+    if w > e.w || h > e.h {
+        c.smooth(e.rgba, e.w, e.h, x, y, w, h, e.alpha)
+        return
+    }
     let cols: Vec<u64> = Vec.with_capacity((x1 - x0).to_u64())
     for px in x0..x1 { cols.push(((px - x) * e.w / w).to_u64() * 4) }
     for py in y0..y1 {
@@ -142,13 +192,173 @@ pub fn Canvas.rgba(mut c: Canvas, e: sangre.img.Entry, x: i64, y: i64, w: i64, h
 }
 
 
+/// Bilinear scaling of an RGBA image.
+priv fn Canvas.smooth(mut c: Canvas, rgba: Vec<u8>, iw: i64, ih: i64, x: i64, y: i64, w: i64, h: i64, alpha: bool) {
+    if rgba.len() < (iw * ih * 4).to_u64() { return }
+    let x0 = std.num.max(x, c.cx0)
+    let x1 = std.num.min(x + w, c.cx1)
+    let y0 = std.num.max(y, c.cy0)
+    let y1 = std.num.min(y + h, c.cy1)
+    if x0 >= x1 || y0 >= y1 { return }
+    let ca: Vec<u64> = []
+    let cb: Vec<u64> = []
+    let cf: Vec<u32> = []
+    for px in x0..x1 {
+        let u = std.num.max(((px - x) * 2 + 1) * iw * 128 / w - 128, 0)
+        let i = std.num.min(u / 256, iw - 1)
+        ca.push(i.to_u64() * 4)
+        cb.push(std.num.min(i + 1, iw - 1).to_u64() * 4)
+        cf.push((u % 256).to_u32())
+    }
+    for py in y0..y1 {
+        let v = std.num.max(((py - y) * 2 + 1) * ih * 128 / h - 128, 0)
+        let j = std.num.min(v / 256, ih - 1)
+        let r0 = (j * iw).to_u64() * 4
+        let r1 = (std.num.min(j + 1, ih - 1) * iw).to_u64() * 4
+        let fy = (v % 256).to_u32()
+        let row = (py * c.w + x0).to_u64()
+        for k in 0..ca.len() {
+            let p00 = r0 + ca[k]
+            let p10 = r0 + cb[k]
+            let p01 = r1 + ca[k]
+            let p11 = r1 + cb[k]
+            let fx = cf[k]
+            let w00 = (256 - fx) * (256 - fy)
+            let w10 = fx * (256 - fy)
+            let w01 = (256 - fx) * fy
+            let w11 = fx * fy
+            let a: u32 = 255
+            if alpha {
+                w00 = (w00 * rgba[p00 + 3].to_u32()) >> 8
+                w10 = (w10 * rgba[p10 + 3].to_u32()) >> 8
+                w01 = (w01 * rgba[p01 + 3].to_u32()) >> 8
+                w11 = (w11 * rgba[p11 + 3].to_u32()) >> 8
+                a = (w00 + w10 + w01 + w11) >> 8
+                if a == 0 { continue }
+            }
+            let t = w00 + w10 + w01 + w11
+            let r = (rgba[p00].to_u32() * w00 + rgba[p10].to_u32() * w10 + rgba[p01].to_u32() * w01 + rgba[p11].to_u32() * w11) / t
+            let g = (rgba[p00 + 1].to_u32() * w00 + rgba[p10 + 1].to_u32() * w10 + rgba[p01 + 1].to_u32() * w01 + rgba[p11 + 1].to_u32() * w11) / t
+            let b = (rgba[p00 + 2].to_u32() * w00 + rgba[p10 + 2].to_u32() * w10 + rgba[p01 + 2].to_u32() * w01 + rgba[p11 + 2].to_u32() * w11) / t
+            let col = (r << 16) | (g << 8) | b
+            c.px[row + k] = if a >= 255 { col } else { blend(c.px[row + k], col, a) }
+        }
+    }
+}
+
+priv fn Canvas.pixels(mut c: Canvas, rgba: Vec<u8>, iw: i64, ih: i64, x: i64, y: i64, w: i64, h: i64) {
+    if iw <= 0 || ih <= 0 || w <= 0 || h <= 0 || rgba.len() < (iw * ih * 4).to_u64() { return }
+    let x0 = std.num.max(x, c.cx0)
+    let x1 = std.num.min(x + w, c.cx1)
+    let y0 = std.num.max(y, c.cy0)
+    let y1 = std.num.min(y + h, c.cy1)
+    if x0 >= x1 || y0 >= y1 { return }
+    for py in y0..y1 {
+        let src = ((py - y) * ih / h * iw).to_u64() * 4
+        let row = (py * c.w).to_u64()
+        for px in x0..x1 {
+            let at = src + ((px - x) * iw / w).to_u64() * 4
+            let a = rgba[at + 3].to_u32()
+            if a == 0 { continue }
+            let col = (rgba[at].to_u32() << 16) | (rgba[at + 1].to_u32() << 8) | rgba[at + 2].to_u32()
+            let o = row + px.to_u64()
+            c.px[o] = blend(c.px[o], col, a)
+        }
+    }
+}
+
+/// Paints a background layer into a box.
+pub fn Canvas.back(mut c: Canvas, l: sangre.bg.Layer, imgs: sangre.img.Store, x: i64, y: i64, w: i64, h: i64) {
+    let x0 = std.num.max(x, c.cx0)
+    let x1 = std.num.min(x + w, c.cx1)
+    let y0 = std.num.max(y, c.cy0)
+    let y1 = std.num.min(y + h, c.cy1)
+    if x0 >= x1 || y0 >= y1 { return }
+    match l.kind {
+        .None => {},
+        .Image => {
+            if l.img == 0 || l.img > imgs.entries.len() || imgs.entries[l.img - 1].state != .Ready { return }
+            let e = imgs.entries[l.img - 1]
+            let (tw, th) = l.tile(w, h, e.iw, e.ih)
+            let ox = sangre.bg.offset(l.x, w, tw)
+            let oy = sangre.bg.offset(l.y, h, th)
+            let cols: Vec<i64> = Vec.with_capacity((x1 - x0).to_u64())
+            for px in x0..x1 {
+                let u = px - x - ox
+                if l.repeat_x { u = ((u % tw) + tw) % tw }
+                cols.push(if u < 0 || u >= tw { -1 } else { u * e.w / tw * 4 })
+            }
+            for py in y0..y1 {
+                let v = py - y - oy
+                if l.repeat_y { v = ((v % th) + th) % th }
+                if v < 0 || v >= th { continue }
+                let src = (v * e.h / th * e.w).to_u64() * 4
+                let row = (py * c.w + x0).to_u64()
+                for k in 0..cols.len() {
+                    if cols[k] < 0 { continue }
+                    let at = src + cols[k].to_u64()
+                    let col = (e.rgba[at].to_u32() << 16) | (e.rgba[at + 1].to_u32() << 8) | e.rgba[at + 2].to_u32()
+                    let a = if e.alpha { e.rgba[at + 3].to_u32() } else { 255 }
+                    if a > 0 { c.px[row + k] = blend(c.px[row + k], col, a) }
+                }
+            }
+        },
+        .Linear | .Radial => {
+            let lut: Vec<u32> = []
+            let al: Vec<u32> = []
+            for k in 0..256 {
+                let s = l.sample(k.to_f64() / 255.0)
+                lut.push(s.0)
+                al.push((s.1 * 255.0 + 0.5).clamp(0.0, 255.0).to_u32())
+            }
+            let fw = w.to_f64()
+            let fh = h.to_f64()
+            let ang = l.angle * 3.14159265 / 180.0
+            let dx = ang.sin()
+            let dy = -ang.cos()
+            let len = std.num.max((fw * dx).abs() + (fh * dy).abs(), 1.0)
+            let cx = l.cx * fw
+            let cy = l.cy * fh
+            let rx = std.num.max(std.num.max(cx, fw - cx), 1.0) * 1.4142
+            let ry = std.num.max(std.num.max(cy, fh - cy), 1.0) * 1.4142
+            for py in y0..y1 {
+                let v = (py - y).to_f64() + 0.5
+                let row = (py * c.w).to_u64()
+                for px in x0..x1 {
+                    let u = (px - x).to_f64() + 0.5
+                    let t = if l.kind == .Linear {
+                        ((u - fw / 2.0) * dx + (v - fh / 2.0) * dy) / len + 0.5
+                    } else {
+                        let a = (u - cx) / rx
+                        let b = (v - cy) / ry
+                        (a * a + b * b).sqrt()
+                    }
+                    let i = (t.clamp(0.0, 1.0) * 255.0).to_u64()
+                    let a = al[i]
+                    if a == 0 { continue }
+                    let o = row + px.to_u64()
+                    c.px[o] = blend(c.px[o], lut[i], a)
+                }
+            }
+        },
+    }
+}
+
 pub fn page_with(mut c: Canvas, f: sangre.font.Fonts, p: sangre.layout.Page, logo: Vec<u8>, imgs: sangre.img.Store, ox: i64, oy: i64, scroll: i64) {
     for it in p.items {
-        let y = oy + it.y - (if it.fixed { 0 } else { scroll })
+        let lift = if it.stick > 0 && it.stick <= p.stickies.len() { p.stickies[it.stick - 1].offset(scroll) } else { 0 }
+        let y = oy + it.y + lift - (if it.fixed { 0 } else { scroll })
         if y > c.cy1 || y + it.h < c.cy0 || it.w <= 0 || it.h <= 0 { continue }
         let x = ox + it.x
         match it.op {
-            .Rect => c.fill(x, y, it.w, it.h, it.color),
+            .Rect => { if it.radius > 1 { c.rounded(x, y, it.w, it.h, it.color, it.radius) } else { c.fill(x, y, it.w, it.h, it.color) } },
+            .Back => { if it.layer > 0 && it.layer <= p.bgs.len() { c.back_rounded(p.bgs[it.layer - 1], imgs, x, y, it.w, it.h, it.radius) } },
+            .Svg => {
+                if it.layer > 0 && it.layer <= p.svgs.len() {
+                    let v = p.svgs[it.layer - 1]
+                    c.pixels(v.rgba, v.w, v.h, x, y, it.w, it.h)
+                }
+            },
             .Image => {
                 if it.img == 0 {
                     c.image(logo, 160, x, y, it.w, it.h)
@@ -160,7 +370,7 @@ pub fn page_with(mut c: Canvas, f: sangre.font.Fonts, p: sangre.layout.Page, log
             },
             .Text => {
                 let size = sangre.font.slot_size(it.slot)
-                let base = y + (it.h - size) / 2 + size * 4 / 5
+                let base = y + f.baseline(it.slot, it.h)
                 c.text(f, it.slot, x, base, it.text, it.color, it.italic)
                 if it.faux_bold { c.text(f, it.slot, x + 1, base, it.text, it.color, it.italic) }
                 if it.underline { c.fill(x, base + 2, it.w, 1, it.color) }

@@ -8,6 +8,8 @@ pub struct Track {
     pub kind: Kind = .Auto
     pub v: i64 = 0
     pub min: i64 = 0
+    /// Upper bound of a minmax(auto, length) track.
+    pub cap: i64 = 0
 }
 
 pub struct Area {
@@ -23,6 +25,9 @@ pub struct Template {
     pub areas: Vec<Area> = []
     /// Named column lines: name and line index.
     pub lines: Vec<(str, i64)> = []
+    pub rows: Vec<Track> = []
+    pub auto_rows: Vec<Track> = []
+    pub by_column: bool = false
 }
 
 priv fn split(v: str) -> Vec<str> {
@@ -59,6 +64,7 @@ priv fn one(t: str, em: i64, vw: i64) -> Track {
             let hi = one(ps[1].trim(), em, vw)
             let lo = one(ps[0].trim(), em, vw)
             if lo.kind == .Px { hi.min = lo.v }
+            if hi.kind == .Px && (lo.kind != .Px || lo.v < hi.v) && hi.v > 0 { return Track { kind: .Auto, cap: hi.v, min: hi.min } }
             return hi
         }
         return Track {}
@@ -101,6 +107,29 @@ pub fn parse_tracks(v: str, em: i64, vw: i64) -> Vec<Track> {
         } else if out.len() < 24 {
             out.push(one(t, em, vw))
         }
+    }
+    out
+}
+
+/// Row tracks from the part of grid-template before the slash.
+pub fn template_rows(v: str, em: i64, vw: i64) -> Vec<Track> {
+    if !v.contains("'") && !v.contains("\"") { return parse_tracks(v, em, vw) }
+    let out: Vec<Track> = []
+    let l = sangre.text.lower(v)
+    let i: u64 = 0
+    while i < l.len() {
+        let q = l.byte(i)
+        if q != '"' && q != '\'' {
+            i += 1
+            continue
+        }
+        let e = i + 1
+        while e < l.len() && l.byte(e) != q { e += 1 }
+        let j = e + 1
+        while j < l.len() && l.byte(j) != '"' && l.byte(j) != '\'' { j += 1 }
+        let rest = if e + 1 < l.len() { split(l[e + 1..j]) } else { [] }
+        if out.len() < 24 { out.push(if rest.is_empty() { Track {} } else { one(rest[0], em, vw) }) }
+        i = j
     }
     out
 }
@@ -206,6 +235,7 @@ pub fn Template.widths(t: Template, w: i64, gap: i64, auto_w: Vec<i64>) -> Vec<i
             .Fr => { fr += tr.v },
             .Auto => {
                 out[k] = std.num.max(if k < auto_w.len() { auto_w[k] } else { 0 }, tr.min)
+                if tr.cap > 0 { out[k] = std.num.min(out[k], tr.cap) }
                 autos += 1
                 auto_sum += out[k]
             },
@@ -227,9 +257,20 @@ pub fn Template.widths(t: Template, w: i64, gap: i64, auto_w: Vec<i64>) -> Vec<i
         }
     } else if autos > 0 {
         if auto_sum < left {
-            let extra = (left - auto_sum) / autos
+            let spare = left - auto_sum
             for k in 0..n.to_u64() {
-                if k < t.cols.len() && t.cols[k].kind == .Auto { out[k] += extra }
+                if k < t.cols.len() && t.cols[k].kind == .Auto && t.cols[k].cap > 0 {
+                    let add = std.num.min(t.cols[k].cap - out[k], spare)
+                    out[k] += add
+                    spare -= add
+                    autos -= 1
+                }
+            }
+            if autos > 0 {
+                let extra = spare / autos
+                for k in 0..n.to_u64() {
+                    if k < t.cols.len() && t.cols[k].kind == .Auto && t.cols[k].cap == 0 { out[k] += extra }
+                }
             }
         } else if auto_sum > 0 {
             for k in 0..n.to_u64() {

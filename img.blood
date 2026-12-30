@@ -57,12 +57,18 @@ pub fn Store.add(mut s: Store, url: str) -> Option<u64> {
 pub fn Store.put(mut s: Store, k: u64, bytes: [u8]) -> bool {
     let caps = image.Caps { max_pixels: MAX_PIXELS }
     let .Some(hd) = image.probe(bytes, caps) else {
+        if sangre.svg.looks_like(bytes) { return s.put_svg(k, bytes) }
         s.entries[k].state = .Failed
         return false
     }
     let .Some(im) = decode(bytes) else {
         s.entries[k].state = .Failed
         return false
+    }
+    let side = std.num.max(im.w.to_u64(), im.h.to_u64())
+    while s.used + im.pixels.len() > s.cap && side > 200 {
+        side = side * 2 / 3
+        im = sangre.pixlathe.fit(move im, side)
     }
     let size = im.pixels.len()
     if s.used + size > s.cap {
@@ -80,6 +86,35 @@ pub fn Store.put(mut s: Store, k: u64, bytes: [u8]) -> bool {
     true
 }
 
+
+priv fn Store.put_svg(mut s: Store, k: u64, bytes: [u8]) -> bool {
+    s.entries[k].state = .Failed
+    if bytes.len() > 1048576 { return false }
+    let d = sangre.html.parse(std.text.from_utf8_lossy(bytes))
+    let .Some(root) = d.first("svg") else { return false }
+    let (iw, ih) = sangre.svg.intrinsic(d, root)
+    // Rasterize at a size that stays sharp when scaled up a little.
+    let long = std.num.max(iw, ih)
+    let target = std.num.clamp(long * 2, 64, 1024)
+    let w = std.num.max(iw * target / long, 1)
+    let h = std.num.max(ih * target / long, 1)
+    while w * h > 250000 {
+        w = std.num.max(w * 9 / 10, 1)
+        h = std.num.max(h * 9 / 10, 1)
+    }
+    let size = (w * h * 4).to_u64()
+    if s.used + size > s.cap { return false }
+    let px = sangre.svg.render(d, root, w, h, [], sangre.svg.id_map(d))
+    s.used += size
+    s.entries[k].alpha = true
+    s.entries[k].w = w
+    s.entries[k].h = h
+    s.entries[k].iw = iw
+    s.entries[k].ih = ih
+    s.entries[k].rgba = move px
+    s.entries[k].state = .Ready
+    true
+}
 
 pub fn Store.drop_all(mut s: Store) {
     for k in 0..s.entries.len() {
@@ -102,7 +137,22 @@ pub fn data_url(u: str) -> Option<Vec<u8>> {
     if !u.starts_with("data:") { return .None }
     let .Some(c) = sangre.text.find(u, ",") else { return .None }
     let meta = sangre.text.lower(u[5..c])
-    if !meta.ends_with(";base64") { return .None }
+    if !meta.ends_with(";base64") {
+        if !meta.starts_with("image/svg") { return .None }
+        let out: Vec<u8> = []
+        let i = c + 1
+        while i < u.len() {
+            let b = u.byte(i)
+            if b == '%' && i + 2 < u.len() && sangre.text.hex_val(u.byte(i + 1)) >= 0 && sangre.text.hex_val(u.byte(i + 2)) >= 0 {
+                out.push((sangre.text.hex_val(u.byte(i + 1)) * 16 + sangre.text.hex_val(u.byte(i + 2))).to_u8())
+                i += 3
+            } else {
+                out.push(b)
+                i += 1
+            }
+        }
+        return .Some(move out)
+    }
     let body = sangre.text.sub(u, c + 1, u.len()).replace("\n", "").replace(" ", "")
     let r = try std.enc.base64_decode_vec(std.bytes.of_str(body), .Standard)
     match move r {

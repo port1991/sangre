@@ -1,0 +1,332 @@
+{
+  "runs": 3,
+  "parallel_sessions": 10,
+  "pages": [
+    "https://example.com/",
+    "https://en.wikipedia.org/wiki/Web_browser",
+    "https://en.wikipedia.org/wiki/Hypertext_Transfer_Protocol",
+    "https://docs.python.org/3/tutorial/introduction.html",
+    "https://news.ycombinator.com/",
+    "https://www.rfc-editor.org/rfc/rfc9110.html",
+    "https://developer.mozilla.org/en-US/docs/Web/HTML",
+    "https://www.w3.org/Style/Examples/011/firstcss.en.html",
+    "https://go.dev/doc/effective_go",
+    "https://doc.rust-lang.org/book/ch01-01-installation.html"
+  ],
+  "single": {
+    "text": {
+      "https://example.com/": {
+        "sangre": {
+          "ms": 45,
+          "rss_mb": 6.2,
+          "pss_mb": 6.2,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 1216,
+          "rss_mb": 1397.4,
+          "pss_mb": 263.8,
+          "ok": 3
+        }
+      },
+      "https://en.wikipedia.org/wiki/Web_browser": {
+        "sangre": {
+          "ms": 65,
+          "rss_mb": 10.8,
+          "pss_mb": 10.8,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 1533,
+          "rss_mb": 1449.4,
+          "pss_mb": 296,
+          "ok": 3
+        }
+      },
+      "https://en.wikipedia.org/wiki/Hypertext_Transfer_Protocol": {
+        "sangre": {
+          "ms": 74,
+          "rss_mb": 13.3,
+          "pss_mb": 13.3,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 1710,
+          "rss_mb": 1443,
+          "pss_mb": 334.4,
+          "ok": 3
+        }
+      },
+      "https://docs.python.org/3/tutorial/introduction.html": {
+        "sangre": {
+          "ms": 95,
+          "rss_mb": 7.6,
+          "pss_mb": 7.6,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 1810,
+          "rss_mb": 1431.5,
+          "pss_mb": 323,
+          "ok": 3
+        }
+      },
+      "https://news.ycombinator.com/": {
+        "sangre": {
+          "ms": 351,
+          "rss_mb": 6.6,
+          "pss_mb": 6.6,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 1753,
+          "rss_mb": 1404.4,
+          "pss_mb": 305.9,
+          "ok": 3
+        }
+      },
+      "https://www.rfc-editor.org/rfc/rfc9110.html": {
+        "sangre": {
+          "ms": 210,
+          "rss_mb": 24.3,
+          "pss_mb": 24.3,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 4038,
+          "rss_mb": 1522.8,
+          "pss_mb": 420.9,
+          "ok": 3
+        }
+      },
+      "https://developer.mozilla.org/en-US/docs/Web/HTML": {
+        "sangre": {
+          "ms": 122,
+          "rss_mb": 7.6,
+          "pss_mb": 7.6,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 2200,
+          "rss_mb": 1435,
+          "pss_mb": 332.7,
+          "ok": 3
+        }
+      },
+      "https://www.w3.org/Style/Examples/011/firstcss.en.html": {
+        "sangre": {
+          "ms": 95,
+          "rss_mb": 6.3,
+          "pss_mb": 6.3,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 1609,
+          "rss_mb": 1393.6,
+          "pss_mb": 306.3,
+          "ok": 3
+        }
+      },
+      "https://go.dev/doc/effective_go": {
+        "sangre": {
+          "ms": 155,
+          "rss_mb": 7.9,
+          "pss_mb": 7.9,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 1574,
+          "rss_mb": 1450.4,
+          "pss_mb": 340,
+          "ok": 3
+        }
+      },
+      "https://doc.rust-lang.org/book/ch01-01-installation.html": {
+        "sangre": {
+          "ms": 48,
+          "rss_mb": 6.1,
+          "pss_mb": 6.1,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 1166,
+          "rss_mb": 1427.6,
+          "pss_mb": 319,
+          "ok": 3
+        }
+      }
+    },
+    "render": {
+      "https://example.com/": {
+        "sangre": {
+          "ms": 96,
+          "rss_mb": 10.8,
+          "pss_mb": 10.8,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 1277,
+          "rss_mb": 1403.2,
+          "pss_mb": 308.4,
+          "ok": 3
+        }
+      },
+      "https://en.wikipedia.org/wiki/Web_browser": {
+        "sangre": {
+          "ms": 473,
+          "rss_mb": 16,
+          "pss_mb": 16,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 1492,
+          "rss_mb": 1486.7,
+          "pss_mb": 364.8,
+          "ok": 3
+        }
+      },
+      "https://en.wikipedia.org/wiki/Hypertext_Transfer_Protocol": {
+        "sangre": {
+          "ms": 477,
+          "rss_mb": 19.9,
+          "pss_mb": 19.9,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 1675,
+          "rss_mb": 1491.9,
+          "pss_mb": 371.1,
+          "ok": 3
+        }
+      },
+      "https://docs.python.org/3/tutorial/introduction.html": {
+        "sangre": {
+          "ms": 450,
+          "rss_mb": 12.6,
+          "pss_mb": 12.6,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 1618,
+          "rss_mb": 1439.3,
+          "pss_mb": 329.6,
+          "ok": 3
+        }
+      },
+      "https://news.ycombinator.com/": {
+        "sangre": {
+          "ms": 650,
+          "rss_mb": 11.2,
+          "pss_mb": 11.2,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 1863,
+          "rss_mb": 1411.4,
+          "pss_mb": 317.6,
+          "ok": 3
+        }
+      },
+      "https://www.rfc-editor.org/rfc/rfc9110.html": {
+        "sangre": {
+          "ms": 374,
+          "rss_mb": 42.1,
+          "pss_mb": 42.1,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 3265,
+          "rss_mb": 1514.6,
+          "pss_mb": 410.6,
+          "ok": 3
+        }
+      },
+      "https://developer.mozilla.org/en-US/docs/Web/HTML": {
+        "sangre": {
+          "ms": 1585,
+          "rss_mb": 13.2,
+          "pss_mb": 13.2,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 2487,
+          "rss_mb": 1464.3,
+          "pss_mb": 345.3,
+          "ok": 3
+        }
+      },
+      "https://www.w3.org/Style/Examples/011/firstcss.en.html": {
+        "sangre": {
+          "ms": 707,
+          "rss_mb": 11.3,
+          "pss_mb": 11.3,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 2554,
+          "rss_mb": 1438.2,
+          "pss_mb": 329,
+          "ok": 3
+        }
+      },
+      "https://go.dev/doc/effective_go": {
+        "sangre": {
+          "ms": 475,
+          "rss_mb": 15.6,
+          "pss_mb": 15.6,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 2969,
+          "rss_mb": 1475.7,
+          "pss_mb": 353.5,
+          "ok": 3
+        }
+      },
+      "https://doc.rust-lang.org/book/ch01-01-installation.html": {
+        "sangre": {
+          "ms": 609,
+          "rss_mb": 12.2,
+          "pss_mb": 12.2,
+          "ok": 3
+        },
+        "chrome": {
+          "ms": 1590,
+          "rss_mb": 1438.6,
+          "pss_mb": 327,
+          "ok": 3
+        }
+      }
+    }
+  },
+  "warm": {
+    "sangre": {
+      "total_ms": 1151,
+      "median_ms": 92,
+      "ok": 10,
+      "rss_mb": 34.9,
+      "pss_mb": 32.8
+    },
+    "chrome": {
+      "total_ms": 8852,
+      "median_ms": 750,
+      "ok": 10,
+      "rss_mb": 2600.1,
+      "pss_mb": 677.3
+    }
+  },
+  "parallel": {
+    "sangre": {
+      "wall_ms": 396,
+      "ok": 10,
+      "rss_mb": 98.7,
+      "pss_mb": 46.4
+    },
+    "chrome": {
+      "wall_ms": 8134,
+      "ok": 10,
+      "rss_mb": 14630.3,
+      "pss_mb": 2523.3
+    }
+  }
+}

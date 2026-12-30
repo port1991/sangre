@@ -45,7 +45,7 @@ priv fn summary(s: sangre.session.Session) -> str {
     "url: ${d.url}\nstatus: ${d.status}\ntitle: ${d.title}\nlinks: ${d.links().len()}\nforms: ${d.forms().len()}"
 }
 
-pub fn Bridge.call(mut b: Bridge, tool: str, a: Args) -> Outcome needs { http.Client, http.HostLookup, std.sys.Clock } {
+pub fn Bridge.call(mut b: Bridge, tool: str, a: Args) -> Outcome needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
     if tool == "close_session" {
         for i in 0..b.sessions.len() {
             if b.sessions[i].id == a.session {
@@ -216,7 +216,7 @@ priv fn reply(id: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"
 priv fn error(id: str, code: i64, msg: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${sangre.text.json_str(msg)}}}" }
 
 /// Handles one JSON-RPC line. Returns "" for notifications.
-pub fn Bridge.handle(mut b: Bridge, line: str) -> str needs { http.Client, http.HostLookup, std.sys.Clock } {
+pub fn Bridge.handle(mut b: Bridge, line: str) -> str needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
     let bytes = std.bytes.of_str(line)
     let c = std.json.Cursor.new(bytes)
     let kind = c.kind() ?? return error("null", -32700, "parse error")
@@ -232,7 +232,7 @@ pub fn Bridge.handle(mut b: Bridge, line: str) -> str needs { http.Client, http.
                 let want = p.str_or("protocolVersion", "") ?? ""
                 if want == "2024-11-05" || want == "2025-03-26" || want == "2025-06-18" || want == "2025-11-25" { ver = want }
             }
-            reply(id, "{\"protocolVersion\":\"$ver\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sangre\",\"version\":\"0.2.0\"},\"instructions\":\"Sangre is a headless text browser without JavaScript. Pass a distinct session id per agent.\"}")
+            reply(id, "{\"protocolVersion\":\"$ver\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sangre\",\"version\":\"0.3.0\"},\"instructions\":\"Sangre is a headless text browser without JavaScript. Pass a distinct session id per agent.\"}")
         },
         "ping" => reply(id, "{}"),
         "tools/list" => reply(id, tools_list()),
@@ -271,7 +271,7 @@ pub fn bridge(limits: sangre.net.Limits, profile: str) -> Bridge needs { std.sys
     b
 }
 
-pub fn serve(limits: sangre.net.Limits, profile: str) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+pub fn serve(limits: sangre.net.Limits, profile: str) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
     let b = bridge(limits, profile)
     let r = std.io.StdinLineReader.new(std.io.Options.bounded(1048576))
     loop {

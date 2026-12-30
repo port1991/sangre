@@ -46,7 +46,7 @@ test "network policy" {
 }
 
 test "redirects are followed and capped" {
-    provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
         let lim = sangre.net.Limits { max_redirects: 3 }
         let r = get("$HOST/old", "GET", "", lim)?
         assert r.url == "$HOST/about"
@@ -58,7 +58,7 @@ test "redirects are followed and capped" {
 }
 
 test "session history" {
-    provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
         let s = sangre.session.Session.new("t", sangre.net.Limits {})
         s.open("$HOST/")?
         s.open("$HOST/about")?
@@ -74,7 +74,7 @@ test "session history" {
 }
 
 test "agent bridge tools" {
-    provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
         let b = sangre.agent.Bridge { limits: sangre.net.Limits {} }
         assert !b.call("read", sangre.agent.Args {}).ok
         let o = b.call("open", sangre.agent.Args { url: "$HOST/" })
@@ -97,7 +97,7 @@ test "agent bridge tools" {
 }
 
 test "search posts to duckduckgo" {
-    provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
         let b = sangre.agent.Bridge { limits: sangre.net.Limits { allow_private: true } }
         let o = b.call("search", sangre.agent.Args { query: "example" })
         assert o.ok
@@ -108,7 +108,7 @@ test "search posts to duckduckgo" {
 }
 
 test "mcp json-rpc" {
-    provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
         let b = sangre.agent.Bridge { limits: sangre.net.Limits {} }
         let init = b.handle(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#)
         assert init.contains("2025-03-26") && init.contains("\"sangre\"")
@@ -141,7 +141,7 @@ test "bookmarks and internal pages" {
 }
 
 test "app tabs, navigation and drawing" {
-    provide { std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(site()) } {
         let a = sangre.app.App.new(900, 600, sangre.pages.Store {}, sangre.net.Limits {})
         assert a.url() == "sangre:start"
         a.key('l', sangre.app.Mods { ctrl: true })

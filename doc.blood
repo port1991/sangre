@@ -331,7 +331,11 @@ pub fn Document.stylesheet_links(doc: Document) -> Vec<str> {
 
 pub fn Document.sheet(doc: Document, vw: i64) -> sangre.css.Sheet {
     let sh = sangre.css.Sheet { viewport: vw }
-    for c in doc.css { sh.add(c) }
+    for k in 0..doc.css.len() {
+        sh.base = if k < doc.css_urls.len() { doc.css_urls[k].clone() } else { doc.base.clone() }
+        sh.add(doc.css[k])
+    }
+    sh.base = doc.base.clone()
     for s in doc.dom.find_all("style") {
         let media = doc.dom.attr_or(s, "media")
         if !media.is_empty() && !sangre.css.media_ok(media, vw) { continue }
@@ -353,8 +357,6 @@ pub fn Document.collect_images(mut doc: Document) {
     for id in doc.dom.find_all("img") {
         let u = doc.image_url(id)
         if u.is_empty() { continue }
-        let path = sangre.text.lower(sangre.text.sub(u, 0, sangre.text.find(u, "?") ?? u.len()))
-        if path.ends_with(".svg") || u.starts_with("data:image/svg") { continue }
         let _ = doc.images.add(u)
     }
 }
@@ -390,6 +392,19 @@ pub fn Document.render(doc: Document, f: sangre.font.Fonts, width: i64) -> sangr
             }
         }
     }
+    for id in doc.dom.find_all("svg") {
+        if st.styles[id].display == .None || doc.dom.ancestor(id, "svg").is_some() { continue }
+        let (iw, ih) = sangre.svg.intrinsic(doc.dom, id)
+        st.styles[id].img = 1
+        st.styles[id].img_w = iw
+        st.styles[id].img_h = ih
+    }
+    for k in 0..st.bgs.len() {
+        if st.bgs[k].kind != .Image { continue }
+        let u = doc.resolve_res(st.bgs[k].url)
+        if doc.images.find(u) is .Some(i) { st.bgs[k].img = i + 1 }
+        st.bgs[k].url = move u
+    }
     let p = sangre.layout.layout(doc.dom, st, f, width)
     if !doc.images.entries.is_empty() {
         for id in doc.dom.find_all("img") {
@@ -397,6 +412,26 @@ pub fn Document.render(doc: Document, f: sangre.font.Fonts, width: i64) -> sangr
         }
     }
     p
+}
+
+pub fn Document.resolve_res(doc: Document, u: str) -> str {
+    if u.starts_with("data:") { return sangre.text.own(u) }
+    let r = sangre.url.resolve(doc.base, u)
+    if sangre.url.is_web(r) { r } else { "" }
+}
+
+/// Registers background images used near the viewport and links them into the page.
+pub fn Document.add_backgrounds(mut doc: Document, mut p: sangre.layout.Page, top: i64, bottom: i64) {
+    for k in 0..p.items.len() {
+        let it = p.items[k]
+        if it.op != .Back || it.layer == 0 || it.img > 0 || it.y >= bottom || it.y + it.h < top { continue }
+        let li = it.layer - 1
+        if p.bgs[li].kind != .Image || p.bgs[li].url.is_empty() { continue }
+        if doc.images.add(p.bgs[li].url) is .Some(i) {
+            p.bgs[li].img = i + 1
+            p.items[k].img = i + 1
+        }
+    }
 }
 
 /// Web fonts declared by this page, with absolute URLs.

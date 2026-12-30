@@ -12,55 +12,87 @@ Sangre has its own HTML parser, CSS engine, layout engine and software renderer,
 
 ## Sangre vs headless Chrome
 
-| Workload | v0.1 time | v0.2 time | Chrome time | v0.1 peak RSS | v0.2 peak RSS | Chrome peak RSS |
+| Workload | v0.2 time | v0.3 time | Chrome time | v0.2 peak RSS | v0.3 peak RSS | Chrome peak RSS |
 |---|---:|---:|---:|---:|---:|---:|
-| Cold start to page text (median page) | 91 ms | 95 ms | 1710 ms | 6.5 MB | 7.6 MB | 1435 MB |
-| Cold start to rendered page (median page) | 390 ms | 477 ms | 1863 ms | 13.9 MB | 13.2 MB | 1464.3 MB |
-| One warm session reading 10 pages in a row | 1231 ms | 1151 ms | 8852 ms | 33.8 MB | 34.9 MB | 2600.1 MB |
-| 10 parallel sessions, one page each | 365 ms | 396 ms | 8134 ms | 87.2 MB | 98.7 MB | 14630.3 MB |
+| Cold start to page text (median page) | 81 ms | 107 ms | 656 ms | 7.6 MB | 7.9 MB | 1428.5 MB |
+| Cold start to rendered page (median page) | 494 ms | 499 ms | 792 ms | 13.1 MB | 14.9 MB | 1446.7 MB |
+| One warm session reading 10 pages in a row | 1134 ms | 1305 ms | 3017 ms | 34.9 MB | 35 MB | 2644.8 MB |
+| 10 parallel sessions, one page each | 322 ms | 354 ms | 3697 ms | 98.1 MB | 100 MB | 14545.9 MB |
 
-**Method.** Ten public pages ([bench/pages.txt](bench/pages.txt)), 3 runs of every measurement, median reported. Chrome is Google Chrome 157.0.8103.78 in `--headless=new` mode with a fresh throwaway profile under `/tmp`, driven over the DevTools protocol. The v0.1 numbers come from the same benchmark run for the 0.1 release ([bench/results-v0.1.json](bench/results-v0.1.json)). Chrome was measured again alongside v0.2.
+**Method.** Ten public pages ([bench/pages.txt](bench/pages.txt)), 3 runs of every measurement, median reported. Chrome is Google Chrome 157.0.8103.78 in `--headless=new` mode with a fresh throwaway profile under `/tmp`, driven over the DevTools protocol. v0.3 and Chrome were measured together ([bench/results.json](bench/results.json)). v0.2 was measured again on the same machine right after ([bench/results-v0.2-rerun.json](bench/results-v0.2-rerun.json)).
 
 - *Cold start to page text*: `sangre text URL` from process start to exit, against launching Chrome, navigating, waiting for `DOMContentLoaded` and reading `document.body.innerText`.
-- *Cold start to rendered page*: `sangre layout URL` (fetch HTML and stylesheets, parse, style, lay out and paint a 1200x820 frame; in v0.2 this also loads web fonts and the images in the first viewport), against launching Chrome, waiting for the `load` event and capturing a screenshot.
+- *Cold start to rendered page*: `sangre layout URL` (fetch HTML and stylesheets, parse, style, lay out and paint a 1200x820 frame, including web fonts and the images in the first viewport), against launching Chrome, waiting for the `load` event and capturing a screenshot.
 - *Warm session*: one running `sangre mcp` process, and one running Chrome, each visiting the ten pages in order.
 - *Parallel sessions*: ten independent `sangre mcp` processes against ten independent Chrome processes, all started at once and kept alive until the last one finishes.
 
-**Memory.** Sangre's single-process peak RSS comes from `wait4`. Chrome's is the sum of RSS over its whole process tree, sampled every 25 ms. Summed RSS counts shared pages more than once, so [bench/results.json](bench/results.json) also records PSS. Chrome's PSS is about 323 MB for one cold page and 2523.3 MB for ten parallel sessions.
+**Memory.** Sangre's single-process peak RSS comes from `wait4`. Chrome's is the sum of RSS over its whole process tree, sampled every 25 ms. Summed RSS counts shared pages more than once, so [bench/results.json](bench/results.json) also records PSS. Chrome's PSS is about 435 MB for one cold page and 2555.1 MB for ten parallel sessions.
+
+**Cost of v0.3.** Rendering uses about 2 MB more on the median page and about 9 MB more on RFC 9110, where v0.3 now loads the imported stylesheets and their web fonts. Hacker News and RFC 9110 render more slowly, and v0.3 fetches images or fonts on those pages that v0.2 skipped. MDN and the Rust book render faster, in line with stylesheets and images now loading in parallel. Cold text start is about 25 ms slower. A second v0.3 run taken right after the v0.2 rerun measured 512 ms to render, 1021 ms for the warm session and 331 ms for the parallel sessions, so the session timings are within run-to-run variation.
 
 **Hardware.** 8 vCPU Intel Xeon (KVM), 16 GB RAM, Debian GNU/Linux 13 (trixie), kernel 6.12.
 
-**Read this fairly.** Sangre does much less work than Chrome. It runs no JavaScript, loads only the images in the first viewport and supports only a subset of CSS. These numbers show what a lightweight browser costs, not that Sangre is a faster replacement for Chrome. Timings include live network latency and machine load, which varied between runs: Chrome's cold text time was 886 ms in the v0.1 run and 1710 ms in this one.
+**Read this fairly.** Sangre does much less work than Chrome. It runs no JavaScript, loads only the images in the first viewport and supports only a subset of CSS. These numbers show what a lightweight browser costs, not that Sangre is a faster replacement for Chrome. Timings include live network latency and machine load, which varied between runs: Chrome's cold text time was 1710 ms in the v0.2 release run and 656 ms in this one.
 
-**Images and web fonts.** Turning them on added at most 3.9 MB of peak RSS on these pages. Decoded images are capped at 16 MB per page.
+**Images and web fonts.** Turning them on added at most 1.3 MB of peak RSS on these pages. Decoded images are capped at 16 MB per page.
 
 Per-page numbers are in [bench/README.md](bench/README.md).
 
+## Rendering accuracy
+
+| Measure | v0.2 | v0.3 |
+|---|---:|---:|
+| Real sites matching Chrome | 11 of 48 | 18 of 48 |
+| Median pixels differing from Chrome | 24.7% | 13.8% |
+| CSS 2.1 reference tests | 10 of 72 | 69 of 72 |
+
+A site matches when at most 10% of its pixels differ from a Chrome screenshot of the same page at 1200x820. A reference test passes when the test page and its reference render identically. Most remaining site differences come from JavaScript-driven content, unsupported CSS and font metrics.
+
 ## Before and after
 
-**Wikipedia main page: images and a grid layout**
+**PostgreSQL: a gradient over a background image**
 
-| v0.1 | v0.2 |
+| v0.2 | v0.3 |
 |---|---|
-| ![v0.1 wikipedia-main](docs/screenshots/v0.1/wikipedia-main.png) | ![v0.2 wikipedia-main](docs/screenshots/v0.2/wikipedia-main.png) |
+| ![v0.2 postgresql](docs/screenshots/v0.3/postgresql-before.png) | ![v0.3 postgresql](docs/screenshots/v0.3/postgresql-after.png) |
 
-**Spanish Wikipedia: grid layout and accented text**
+**rust-lang.org: SVG logo and layout**
 
-| v0.1 | v0.2 |
+| v0.2 | v0.3 |
 |---|---|
-| ![v0.1 es-wikipedia](docs/screenshots/v0.1/es-wikipedia.png) | ![v0.2 es-wikipedia](docs/screenshots/v0.2/es-wikipedia.png) |
+| ![v0.2 rust-lang](docs/screenshots/v0.3/rust-lang-before.png) | ![v0.3 rust-lang](docs/screenshots/v0.3/rust-lang-after.png) |
 
-**MDN: flexbox, grid and the Inter web font**
+**TypeScript**
 
-| v0.1 | v0.2 |
+| v0.2 | v0.3 |
 |---|---|
-| ![v0.1 mdn](docs/screenshots/v0.1/mdn.png) | ![v0.2 mdn](docs/screenshots/v0.2/mdn.png) |
+| ![v0.2 typescript](docs/screenshots/v0.3/typescript-before.png) | ![v0.3 typescript](docs/screenshots/v0.3/typescript-after.png) |
 
-**Login form: after submitting, v0.2 keeps the session cookie**
+**GitHub: cascade layers**
 
-| v0.1 | v0.2 |
+| v0.2 | v0.3 |
 |---|---|
-| ![v0.1 login](docs/screenshots/v0.1/login.png) | ![v0.2 login](docs/screenshots/v0.2/login.png) |
+| ![v0.2 github](docs/screenshots/v0.3/github-before.png) | ![v0.3 github](docs/screenshots/v0.3/github-after.png) |
+
+**SQLite**
+
+| v0.2 | v0.3 |
+|---|---|
+| ![v0.2 sqlite](docs/screenshots/v0.3/sqlite-before.png) | ![v0.3 sqlite](docs/screenshots/v0.3/sqlite-after.png) |
+
+**curl**
+
+| v0.2 | v0.3 |
+|---|---|
+| ![v0.2 curl](docs/screenshots/v0.3/curl-before.png) | ![v0.3 curl](docs/screenshots/v0.3/curl-after.png) |
+
+**kernel.org**
+
+| v0.2 | v0.3 |
+|---|---|
+| ![v0.2 kernel](docs/screenshots/v0.3/kernel-before.png) | ![v0.3 kernel](docs/screenshots/v0.3/kernel-after.png) |
+
+Earlier comparisons are in [docs/screenshots/v0.1](docs/screenshots/v0.1) and [docs/screenshots/v0.2](docs/screenshots/v0.2).
 
 ## Screenshots
 
@@ -82,8 +114,10 @@ Per-page numbers are in [bench/README.md](bench/README.md).
 - DuckDuckGo search from the address bar and the start page
 - Reader mode that keeps the main article and drops navigation
 - HTML parser that copes with real-world markup: unclosed tags, entities, raw script and style blocks
-- CSS subset: selectors, specificity and cascade, `!important`, custom properties, `@media`, `@import`, colors, fonts, margins, padding, borders, widths, `max-width`, `box-sizing`, tables, floats, flexbox, basic grid and relative, absolute and fixed positioning
-- PNG, JPEG, GIF, WebP and BMP images, loaded lazily near the viewport
+- CSS subset: selectors, specificity and cascade, `@layer`, nesting, `!important`, custom properties, `@media`, `@import`, colors, fonts, margins, padding, borders, widths, `max-width`, `box-sizing`, tables, floats, flexbox, grid, generated `::before` and `::after` text, and relative, absolute, fixed and sticky positioning
+- Background images and linear and radial gradients
+- Inline SVG and SVG images
+- PNG, JPEG, GIF, WebP, BMP and SVG images, loaded lazily near the viewport
 - Cookies and sessions, saved per profile
 - TrueType text rendering with Latin, Greek, Cyrillic and symbol coverage, and TTF, WOFF and WOFF2 web fonts
 - Form input and submission in the window and through the agent tools
@@ -220,14 +254,19 @@ python3 tools/bench_smoke.py bin/sangre
 ## Known limitations
 
 - No JavaScript. Sites that build their content with scripts will look empty or incomplete.
-- SVG, AVIF and CSS background images are not drawn. Animated GIFs show only the first frame. A page loads at most 64 images.
-- CSS support is a subset. Grid has no explicit row sizing, pseudo-elements, transforms, masks, gradients, shadows, rounded corners and animations are missing, and `overflow` clipping is approximate, so complex layouts can be misaligned.
-- Flexbox and grid items are laid out with simplified sizing rules. Sticky elements scroll with the page.
+- AVIF images are not drawn. Animated GIFs show only the first frame. A page loads at most 64 images.
+- SVG support covers paths, basic shapes, fill, stroke, transforms and `<use>`. SVG text, filters, masks and clip paths are not drawn.
+- At most two background layers are drawn per element.
+- CSS support is a subset. Masks, shadows, filters, rotation and scaling transforms and animations are missing, and `overflow` clipping is approximate, so complex layouts can be misaligned.
+- `::before` and `::after` only draw inline text. Positioned or block pseudo-elements are skipped, and icon fonts show as blank space.
+- Flexbox, grid and table layout use simplified sizing rules. Collapsed table borders and some margin collapsing cases are approximate.
+- `<iframe>` and `<object>` content is not embedded.
+- Some servers that only offer TLS 1.2 fail the TLS handshake.
 - Cookies work for plain HTML form logins. Logins that need JavaScript do not. SameSite uses an approximate site check rather than the full public suffix list.
 - The bundled fonts cover Latin, Greek, Cyrillic and common symbols. CJK, Arabic, Indic scripts and emoji show as placeholders, and there is no text shaping or kerning.
 - Web fonts must use TrueType outlines. CFF-based OpenType fonts are skipped, at most four web fonts load per page, and variable fonts use their default weight.
 - Dropdown menus cannot be changed in the window. There is no clipboard support.
-- Pages, images and fonts load synchronously, so the window waits while they are fetched.
+- Stylesheets and images load in parallel, but the window still waits while a page is fetched.
 - The desktop window needs X11 or XWayland on Linux. The CLI and MCP server do not.
 - DuckDuckGo sometimes answers automated searches with a bot challenge.
 
@@ -235,8 +274,8 @@ python3 tools/bench_smoke.py bin/sangre
 
 - **JavaScript:** a from-scratch engine in [sangre-js](https://github.com/port1991/sangre-js). See the [JavaScript engine plan](docs/js-engine-plan.md) and the [DOM binding interface](docs/dom-binding-interface.md).
 - **v2:** hand JavaScript-heavy sites off to Chrome, so those pages work while the rest stay in Sangre.
-- SVG and background images
-- More complete grid, positioning and overflow handling
+- More complete grid, positioning, pseudo-element and overflow handling
+- Shadows, masks and more transforms
 - Wider font coverage and text shaping
 - Native windows on more platforms
 
@@ -244,6 +283,6 @@ Changes in each release are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-MIT. See [LICENSE](LICENSE). The bundled fonts are subsets of the DejaVu fonts; see [assets/DEJAVU-LICENSE](assets/DEJAVU-LICENSE).
+MIT. See [LICENSE](LICENSE). The bundled sans-serif fonts are subsets of Liberation Sans ([assets/LIBERATION-LICENSE](assets/LIBERATION-LICENSE)) and the monospace font is a subset of DejaVu Sans Mono ([assets/DEJAVU-LICENSE](assets/DEJAVU-LICENSE)).
 
 Image resizing helpers in [pixlathe.blood](pixlathe.blood) are vendored from [pixlathe](https://github.com/port1991/pixlathe) (MIT). Image decoding and Brotli decompression use Blood's `image` and `brotli` packages.

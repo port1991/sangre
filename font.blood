@@ -3,6 +3,8 @@ namespace sangre.font
 @derive(Copy)
 pub struct Glyph {
     pub adv: i64 = 0
+    /// Advance in 1/64 px.
+    pub adv64: i64 = 0
     pub x: i64 = 0
     pub y: i64 = 0
     pub w: i64 = 0
@@ -30,8 +32,8 @@ priv fn builtin(b64: str) -> sangre.ttf.Face {
 
 pub fn load() -> Fonts {
     let f = Fonts { faces: [], names: [], bold: [], ascii: [] }
-    f.push(builtin(sangre.data.SANS), "dejavu sans", false)
-    f.push(builtin(sangre.data.BOLD), "dejavu sans", true)
+    f.push(builtin(sangre.data.SANS), "sangre sans", false)
+    f.push(builtin(sangre.data.BOLD), "sangre sans", true)
     f.push(builtin(sangre.data.MONO), "dejavu sans mono", false)
     f
 }
@@ -91,6 +93,16 @@ pub fn Fonts.slot(f: Fonts, face: u64, size: i64) -> u64 {
 
 pub fn slot_size(slot: u64) -> i64 { (slot % 128).to_i64() }
 
+/// Baseline offset from the top of a line box of height h.
+pub fn Fonts.baseline(f: Fonts, slot: u64, h: i64) -> i64 {
+    let face = f.faces[slot / 128]
+    let size = slot_size(slot)
+    let asc = scale(face.ascent, size, face.units)
+    let desc = scale(-face.descent, size, face.units)
+    if asc <= 0 || asc > size * 2 { return (h - size) / 2 + size * 4 / 5 }
+    asc + (h - asc - desc) / 2
+}
+
 priv fn fallback(c: u32) -> u32 {
     match c {
         0x2002 | 0x2003 | 0x2009 | 0x200A | 0x202F | 0x2007 | 0xA0 => 32,
@@ -127,11 +139,25 @@ pub fn Fonts.adv(f: Fonts, slot: u64, c: u32) -> i64 {
     scale(f.faces[fc].advance(gi), size, f.faces[fc].units)
 }
 
+/// Advance in 1/64 px, so rounding does not build up along a line.
+pub fn Fonts.adv64(f: Fonts, slot: u64, c: u32) -> i64 {
+    let face = slot / 128
+    let size = slot_size(slot)
+    if c < 128 {
+        let a = f.ascii[face * 128 + c.to_u64()]
+        if a >= 0 { return a * size * 64 / f.faces[face].units }
+    }
+    let (fc, gi) = f.resolve(slot, c)
+    f.faces[fc].advance(gi) * size * 64 / f.faces[fc].units
+}
+
 pub fn invisible(c: u32) -> bool {
     c == 0xAD || c == 0x200B || c == 0x200C || c == 0x200D || c == 0xFEFF || c == 0x200E || c == 0x200F || c == 0x2060 || (c >= 0x300 && c < 0x370) || c == 0xFE0F || c == 0xFE0E || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069)
 }
 
-pub fn Fonts.width(f: Fonts, slot: u64, s: str) -> i64 {
+pub fn Fonts.width(f: Fonts, slot: u64, s: str) -> i64 { (f.width64(slot, s) + 32) / 64 }
+
+pub fn Fonts.width64(f: Fonts, slot: u64, s: str) -> i64 {
     let w: i64 = 0
     let i: u64 = 0
     let n = s.len()
@@ -139,9 +165,9 @@ pub fn Fonts.width(f: Fonts, slot: u64, s: str) -> i64 {
         let (c, l) = sangre.text.scalar_at(s, i)
         i += l
         if c == 9 {
-            w += f.adv(slot, 32) * 4
+            w += f.adv64(slot, 32) * 4
         } else if c >= 32 && !invisible(c) {
-            w += f.adv(slot, c)
+            w += f.adv64(slot, c)
         }
     }
     w
@@ -168,7 +194,7 @@ pub fn Cache.get(mut k: Cache, f: Fonts, slot: u64, c: u32) -> Glyph {
     if k.map.lookup(key) is .Some(g) { return g }
     let (fc, gi) = f.resolve(slot, c)
     let bm = f.faces[fc].raster(gi, slot_size(slot))
-    let g = Glyph { adv: f.adv(slot, c), x: bm.x, y: bm.y, w: bm.w, h: bm.h, off: k.bits.len() }
+    let g = Glyph { adv: f.adv(slot, c), adv64: f.adv64(slot, c), x: bm.x, y: bm.y, w: bm.w, h: bm.h, off: k.bits.len() }
     k.bits.append_move(move bm.bits)
     k.map.insert(key, g)
     g

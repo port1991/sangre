@@ -44,7 +44,7 @@ empty URL list.
 {
   "schema": 1,
   "browser": "sangre",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "started_at": 1798588518,
   "duration_ms": 182,
   "hardware": {

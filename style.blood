@@ -18,7 +18,7 @@ pub enum Pos { Static, Relative, Absolute, Fixed }
 @derive(Copy)
 pub struct Style {
     pub display: Display = .Inline
-    pub color: u32 = 0x1a1a1a
+    pub color: u32 = 0x000000
     pub bg: Option<u32> = .None
     pub size: i64 = 16
     pub bold: bool = false
@@ -69,6 +69,7 @@ pub struct Style {
     pub bottom: sangre.css.Len = .Auto
     pub left: sangre.css.Len = .Auto
     pub z: i64 = 0
+    pub z_set: bool = false
     pub shrink: i64 = 1
     pub basis: sangre.css.Len = .Auto
     pub reverse: bool = false
@@ -87,13 +88,62 @@ pub struct Style {
     pub img_h: i64 = 0
     pub overflow_hidden: bool = false
     pub masked: bool = false
+    pub text_clip: bool = false
+    pub styled_button: bool = false
+    pub radius: sangre.css.Len = .Auto
     pub contents: bool = false
     pub sticky: bool = false
+    /// Unitless line height in hundredths, or 0.
+    pub line_k: i64 = 0
+    pub bg_id: u64 = 0
+    pub row_start: i64 = 0
+    pub row_span: i64 = 1
+    pub tx: sangre.css.Len = .Px { v: 0 }
+    pub ty: sangre.css.Len = .Px { v: 0 }
+    pub inline_flex: bool = false
+    pub scroll_x: bool = false
+    pub sides: u8 = 15
+    pub caption: bool = false
+    pub aspect: i64 = 0
+    pub svg_fill: u32 = 0
+    pub svg_fill_set: u8 = 0
+    pub svg_stroke: u32 = 0
+    pub svg_stroke_set: u8 = 0
+    /// Border widths per side: top, right, bottom, left.
+    pub bt: i64 = 0
+    pub br: i64 = 0
+    pub bb: i64 = 0
+    pub bl: i64 = 0
+    pub ct: u32 = 0
+    pub cr: u32 = 0
+    pub cb: u32 = 0
+    pub cl: u32 = 0
+    /// Sides with a visible border style.
+    pub bstyle: u8 = 0
+    /// Sides with an explicit border color.
+    pub bcol: u8 = 0
+    pub bwidth: u8 = 0
+    pub word_sp: i64 = 0
+    pub spacing_x: i64 = 0
+    pub spacing_y: i64 = 0
+    pub collapse: bool = false
+    pub fixed_table: bool = false
+    /// Table row group: 1 header, 2 body, 3 footer.
+    pub group: u8 = 0
+    pub flow_root: bool = false
+    pub valign: u8 = 0
+    pub rtl: bool = false
+    pub align_set: bool = false
+    pub icon: bool = false
+    pub contain: bool = false
+    pub clamp: i64 = 0
+    pub gen_b: u64 = 0
+    pub gen_a: u64 = 0
 }
 
 pub const UA: str = """
 html, body, div, p, h1, h2, h3, h4, h5, h6, ul, ol, dl, dt, dd, section, article, aside, header, footer, nav, main, figure, figcaption, blockquote, pre, form, fieldset, legend, address, hr, details, summary, center, hgroup, menu, search, dialog, noscript { display: block }
-head, script, style, title, meta, link, base, template, svg, math, iframe, object, embed, canvas, video, audio, source, track, param, datalist, option, optgroup, area, map, col, colgroup, noembed, noframes, [hidden], input[type=hidden], dialog:not([open]) { display: none }
+head, script, style, title, meta, link, base, template, math, iframe, object, embed, canvas, video, audio, source, track, param, datalist, option, optgroup, area, map, col, colgroup, noembed, noframes, [hidden], input[type=hidden], dialog:not([open]) { display: none }
 body { margin: 8px }
 p, ul, ol, dl, pre, blockquote, figure, menu { margin: 1em 0 }
 h1 { font-size: 2em; font-weight: bold; margin: 0.67em 0 }
@@ -102,21 +152,19 @@ h3 { font-size: 1.17em; font-weight: bold; margin: 1em 0 }
 h4 { font-weight: bold; margin: 1.33em 0 }
 h5 { font-size: 0.83em; font-weight: bold; margin: 1.67em 0 }
 h6 { font-size: 0.67em; font-weight: bold; margin: 2.33em 0 }
-ul, ol, menu { padding-left: 32px }
+ul, ol, menu { padding-left: 40px }
 ul ul, ol ol, ul ol, ol ul { margin: 0 }
 li { display: list-item }
-dd { margin-left: 32px }
-blockquote { margin-left: 32px; margin-right: 32px }
-figure { margin-left: 32px; margin-right: 32px }
+dd { margin-left: 40px }
+blockquote { margin-left: 40px; margin-right: 40px }
+figure { margin-left: 40px; margin-right: 40px }
 b, strong, th, dt { font-weight: bold }
 i, em, cite, var, dfn, address { font-style: italic }
 u, ins { text-decoration: underline }
 s, del, strike { text-decoration: line-through }
 code, kbd, samp, tt, pre { font-family: monospace }
-pre { white-space: pre; background: #f4f4f4; padding: 8px }
-code { background: #f2f2f2 }
-pre code { background: transparent }
-a[href] { color: #0b57d0; text-decoration: underline }
+pre { white-space: pre }
+a[href] { color: #0000ee; text-decoration: underline }
 small, sub, sup { font-size: 0.83em }
 big { font-size: 1.2em }
 mark { background: #fff176 }
@@ -124,13 +172,18 @@ center { text-align: center }
 hr { border: 1px solid #cccccc; margin: 8px 0 }
 table { display: table }
 tr { display: table-row }
-td, th { display: table-cell; padding: 3px 6px }
-thead, tbody, tfoot, caption { display: block }
+td, th { display: table-cell; padding: 1px 2px }
+thead { display: table-header-group }
+tbody { display: table-row-group }
+tfoot { display: table-footer-group }
+caption { display: block }
 fieldset { border: 1px solid #bbbbbb; padding: 8px; margin: 4px 0 }
 input, button, select, textarea { display: inline-block; border: 1px solid #8a8a8a; padding: 3px 6px; background: #ffffff; color: #111111; font-size: 14px; margin: 2px }
 button, input[type=submit], input[type=button], input[type=reset] { background: #e8e8e8 }
+button { text-align: center }
 input[type=checkbox], input[type=radio] { padding: 0 3px }
 img { display: inline-block; color: #666666; font-size: 13px }
+svg { display: inline-block }
 """
 
 pub struct Index {
@@ -171,6 +224,18 @@ priv fn inherit(p: Style) -> Style {
         lower: p.lower,
         bullets: p.bullets,
         web: p.web,
+        line_k: p.line_k,
+        svg_fill: p.svg_fill,
+        svg_fill_set: p.svg_fill_set,
+        svg_stroke: p.svg_stroke,
+        svg_stroke_set: p.svg_stroke_set,
+        word_sp: p.word_sp,
+        spacing_x: p.spacing_x,
+        spacing_y: p.spacing_y,
+        collapse: p.collapse,
+        rtl: p.rtl,
+        icon: p.icon,
+        align_set: p.align_set,
     }
 }
 
@@ -273,37 +338,110 @@ priv fn font_size(v: str, parent: i64, vw: i64) -> Option<i64> {
     }
 }
 
-priv fn set_border(mut s: Style, v: str, vw: i64) {
-    let l = sangre.text.lower(v)
-    if l == "none" || l == "0" || l == "0px" || l == "hidden" {
-        s.border = 0
-        return
+priv fn side_of(p: str) -> u64 {
+    if p.starts_with("border-top") { 0 } else if p.starts_with("border-right") { 1 } else if p.starts_with("border-bottom") { 2 } else { 3 }
+}
+
+priv fn bw_of(s: Style, k: u64) -> i64 {
+    match k { 0 => s.bt, 1 => s.br, 2 => s.bb, _ => s.bl }
+}
+
+priv fn set_bw(mut s: Style, k: u64, w: i64) {
+    let v = std.num.clamp(w, 0, 400)
+    s.bwidth = s.bwidth | (1u8 << k.to_u8())
+    match k { 0 => { s.bt = v }, 1 => { s.br = v }, 2 => { s.bb = v }, _ => { s.bl = v } }
+}
+
+priv fn set_bc(mut s: Style, k: u64, c: u32) {
+    s.bcol = s.bcol | (1u8 << k.to_u8())
+    match k { 0 => { s.ct = c }, 1 => { s.cr = c }, 2 => { s.cb = c }, _ => { s.cl = c } }
+}
+
+priv fn set_bs(mut s: Style, k: u64, on: bool) {
+    let bit = 1u8 << k.to_u8()
+    s.bstyle = if on { s.bstyle | bit } else { s.bstyle & (15 - bit) }
+}
+
+priv fn border_width(t: str, em: i64, vw: i64) -> Option<i64> {
+    match t {
+        "thin" => .Some(1),
+        "medium" => .Some(3),
+        "thick" => .Some(5),
+        _ => px(t, em, vw),
     }
-    let w: i64 = 1
+}
+
+priv fn border_style(t: str) -> Option<bool> {
+    match t {
+        "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset" => .Some(true),
+        "none" | "hidden" => .Some(false),
+        _ => .None,
+    }
+}
+
+priv fn border_color_of(mut s: Style, k: u64, t: str) {
+    if t == "transparent" {
+        set_bc(mut s, k, 0x1000000)
+    } else if t == "currentcolor" {
+        s.bcol = s.bcol & (15 - (1u8 << k.to_u8()))
+    } else if sangre.css.color(t) is .Some(c) {
+        set_bc(mut s, k, c)
+    }
+}
+
+priv fn set_border(mut s: Style, v: str, vw: i64, from: u64, to: u64) {
+    let w: i64 = 3
     let styled = false
-    for t in tokens(l) {
-        if t == "solid" || t == "dashed" || t == "dotted" || t == "double" || t == "groove" || t == "ridge" || t == "inset" || t == "outset" {
-            styled = true
-        } else if t == "none" || t == "hidden" {
-            s.border = 0
-            return
-        } else if t == "thin" {
-            w = 1
-        } else if t == "medium" {
-            w = 3
-        } else if t == "thick" {
-            w = 5
-        } else if t == "transparent" {
-            s.border = 0
-            return
-        } else if sangre.css.color(t) is .Some(c) {
-            s.border_color = c
-        } else if px(t, s.size, vw) is .Some(x) {
+    let col = "currentcolor"
+    for t in tokens(v) {
+        if border_style(t) is .Some(on) {
+            styled = on
+        } else if t == "transparent" || t == "currentcolor" || sangre.css.color(t).is_some() {
+            col = t.clone()
+        } else if border_width(t, s.size, vw) is .Some(x) {
             w = x
+        } else if t.starts_with("rgb") || t.starts_with("hsl") {
+            col = "transparent"
         }
     }
-    if styled { s.border = if w > 12 { 12 } else { w } }
+    for k in from..to {
+        set_bw(mut s, k, w)
+        set_bs(mut s, k, styled)
+        border_color_of(mut s, k, col)
+    }
 }
+
+/// Resolves the per-side borders once every declaration has been applied.
+priv fn finish_border(mut s: Style) {
+    s.border = 0
+    s.sides = 0
+    for k in 0..4 {
+        let bit = 1u8 << k.to_u8()
+        let c = match k { 0 => s.ct, 1 => s.cr, 2 => s.cb, _ => s.cl }
+        if (s.bcol & bit) == 0 { c = s.color }
+        let w = if (s.bstyle & bit) == 0 { 0 } else if (s.bwidth & bit) == 0 { 3 } else { bw_of(s, k) }
+        match k {
+            0 => { s.bt = w; s.ct = c },
+            1 => { s.br = w; s.cr = c },
+            2 => { s.bb = w; s.cb = c },
+            _ => { s.bl = w; s.cl = c },
+        }
+        if w > 0 {
+            s.sides = s.sides | bit
+            if s.border == 0 { s.border_color = c }
+            s.border = std.num.max(s.border, w)
+        }
+    }
+    if s.border == 0 { s.sides = 15 }
+}
+
+pub fn Style.uniform_border(s: Style) -> bool {
+    s.bt == s.br && s.bt == s.bb && s.bt == s.bl && s.ct == s.cr && s.ct == s.cb && s.ct == s.cl && s.ct < 0x1000000
+}
+
+pub fn Style.frame_w(s: Style) -> i64 { s.pl + s.pr + s.bl + s.br }
+
+pub fn Style.frame_h(s: Style) -> i64 { s.pt + s.pb + s.bt + s.bb }
 
 priv fn cross(l: str) -> Cross {
     match l {
@@ -317,9 +455,50 @@ priv fn cross(l: str) -> Cross {
 priv fn factor(v: str, d: i64) -> i64 {
     if sangre.text.parse_float(v) is .Some(f) {
         if f <= 0.0 { return 0 }
-        return std.num.clamp(sangre.css.pxi(f), 1, 100)
+        return std.num.clamp(sangre.css.pxi(f), 1, 1000)
     }
     d
+}
+
+priv fn set_line(mut s: Style, l: str, vw: i64) {
+    let em = s.size
+    if l == "normal" {
+        s.line = 0
+        s.line_k = 0
+    } else if sangre.text.parse_float(l) is .Some(f) {
+        s.line_k = std.num.clamp(sangre.css.pxi(f * 100.0), 0, 1000)
+        s.line = sangre.css.pxi(f * em.to_f64())
+    } else if l.starts_with("calc(") && !l.contains("px") && !l.contains("em") && !l.contains("%") && !l.contains("vw") {
+        let v = sangre.css.number(l) ?? 0.0
+        if v > 0.0 {
+            s.line_k = std.num.clamp(sangre.css.pxi(v * 100.0), 0, 1000)
+            s.line = sangre.css.pxi(v * em.to_f64())
+        }
+    } else if sangre.css.length(l, em, vw) is .Some(x) {
+        s.line_k = 0
+        s.line = x.resolve(em)
+    }
+}
+
+priv fn line_spec(v: str) -> (i64, i64) {
+    let ps = sangre.text.split(v, "/")
+    let a = ps[0].trim()
+    let start: i64 = 0
+    let span: i64 = 1
+    if a.starts_with("span") {
+        span = std.num.clamp(sangre.text.parse_int(a[4..a.len()].trim()) ?? 1, 1, 24)
+    } else if sangre.text.parse_int(a) is .Some(n) {
+        if n > 0 { start = std.num.min(n, 24) }
+        if ps.len() > 1 {
+            let b = ps[1].trim()
+            if b.starts_with("span") {
+                span = std.num.clamp(sangre.text.parse_int(b[4..b.len()].trim()) ?? 1, 1, 24)
+            } else if sangre.text.parse_int(b) is .Some(m) {
+                if m > n { span = std.num.clamp(m - n, 1, 24) }
+            }
+        }
+    }
+    (start, span)
 }
 
 priv fn apply(mut s: Style, prop: str, v: str, parent: Style, vw: i64) {
@@ -328,6 +507,21 @@ priv fn apply(mut s: Style, prop: str, v: str, parent: Style, vw: i64) {
         match prop {
             "color" => { s.color = parent.color },
             "background-color" | "background" => { s.bg = if l == "inherit" { parent.bg } else { .None } },
+            "margin" => {
+                if l == "inherit" { s.mt = parent.mt; s.mr = parent.mr; s.mb = parent.mb; s.ml = parent.ml } else { s.mt = .Px { v: 0 }; s.mr = s.mt; s.mb = s.mt; s.ml = s.mt }
+            },
+            "margin-top" => { s.mt = if l == "inherit" { parent.mt } else { .Px { v: 0 } } },
+            "margin-right" => { s.mr = if l == "inherit" { parent.mr } else { .Px { v: 0 } } },
+            "margin-bottom" => { s.mb = if l == "inherit" { parent.mb } else { .Px { v: 0 } } },
+            "margin-left" => { s.ml = if l == "inherit" { parent.ml } else { .Px { v: 0 } } },
+            "padding" => {
+                if l == "inherit" { s.pt = parent.pt; s.pr = parent.pr; s.pb = parent.pb; s.pl = parent.pl } else { s.pt = 0; s.pr = 0; s.pb = 0; s.pl = 0 }
+            },
+            "border" => { s.bstyle = 0; s.bwidth = 0; s.bcol = 0 },
+            "line-height" => { s.line = if l == "inherit" || l == "unset" { parent.line } else { 0 }; s.line_k = if l == "inherit" || l == "unset" { parent.line_k } else { 0 } },
+            "font-weight" => { s.bold = if l == "initial" { false } else { parent.bold } },
+            "text-decoration" => { s.underline = if l == "initial" { false } else { parent.underline } },
+            "float" => { s.float_left = false; s.float_right = false },
             "display" => { if l == "inherit" { s.display = parent.display } },
             "font-size" => { s.size = parent.size },
             "box-sizing" => { s.border_box = l == "inherit" && parent.border_box },
@@ -344,7 +538,7 @@ priv fn apply(mut s: Style, prop: str, v: str, parent: Style, vw: i64) {
         "display" => {
             s.display = match l {
                 "none" => .None,
-                "block" | "flow-root" | "table-row-group" | "table-header-group" | "table-footer-group" | "table-caption" | "contents" => .Block,
+                "block" | "flow-root" | "-webkit-box" | "table-row-group" | "table-header-group" | "table-footer-group" | "table-caption" | "contents" => .Block,
                 "inline" => .Inline,
                 "inline-block" => .InlineBlock,
                 "flex" | "inline-flex" => .Flex,
@@ -356,7 +550,11 @@ priv fn apply(mut s: Style, prop: str, v: str, parent: Style, vw: i64) {
                 _ => s.display,
             }
             s.grid = l == "grid" || l == "inline-grid"
+            s.inline_flex = l == "inline-flex" || l == "inline-grid" || l == "inline-table"
+            s.caption = l == "table-caption"
             s.contents = l == "contents"
+            s.group = match l { "table-header-group" => 1, "table-row-group" => 2, "table-footer-group" => 3, _ => 0 }
+            s.flow_root = l == "flow-root"
         },
         "position" => {
             s.pos = match l {
@@ -381,9 +579,15 @@ priv fn apply(mut s: Style, prop: str, v: str, parent: Style, vw: i64) {
                 s.left = sangre.css.length(f[3], em, vw) ?? .Auto
             }
         },
-        "z-index" => { s.z = std.num.clamp(sangre.text.parse_int(l) ?? 0, -100000, 100000) },
-        "overflow" | "overflow-x" | "overflow-y" => { s.overflow_hidden = l.contains("hidden") || l.contains("clip") },
-        "clear" => { s.clear = l != "none" },
+        "z-index" => {
+            s.z = std.num.clamp(sangre.text.parse_int(l) ?? (if l.starts_with("calc(") { px(l, 16, vw) ?? 0 } else { 0 }), -100000, 100000)
+            s.z_set = l != "auto"
+        },
+        "overflow" | "overflow-x" | "overflow-y" => {
+            if l.contains("hidden") || l.contains("clip") { s.overflow_hidden = true } else if prop == "overflow" { s.overflow_hidden = false }
+            if prop != "overflow-y" { s.scroll_x = l.starts_with("auto") || l.starts_with("scroll") }
+        },
+        "clear" | "-sangre-clear-before" => { s.clear = l != "none" },
         "color" => {
             if l == "currentcolor" {
                 s.color = parent.color
@@ -404,7 +608,7 @@ priv fn apply(mut s: Style, prop: str, v: str, parent: Style, vw: i64) {
             }
         },
         "font-size" => {
-            if font_size(l, parent.size, vw) is .Some(x) { s.size = std.num.clamp(x, 6, 72) }
+            if font_size(l, parent.size, vw) is .Some(x) { s.size = std.num.clamp(x, 4, 120) }
         },
         "font-weight" => {
             if l == "bold" || l == "bolder" {
@@ -418,28 +622,35 @@ priv fn apply(mut s: Style, prop: str, v: str, parent: Style, vw: i64) {
         "font-style" => { s.italic = l == "italic" || l == "oblique" },
         "font-family" => {
             s.mono = l.contains("mono") || l.contains("courier") || l.contains("consolas") || l.contains("menlo")
+            s.icon = l.contains("material icons") || l.contains("material symbols")
         },
         "font" => {
+            let seen = false
+            let bold = false
+            let italic = false
             for t in tokens(l) {
-                if t == "bold" || t == "700" || t == "600" { s.bold = true }
-                if t == "italic" { s.italic = true }
-                let head = sangre.text.sub(t, 0, sangre.text.find(t, "/") ?? t.len())
-                if head.ends_with("px") || head.ends_with("em") || head.ends_with("%") || head.ends_with("pt") {
-                    if font_size(head, parent.size, vw) is .Some(x) { s.size = std.num.clamp(x, 6, 72) }
+                if seen { break }
+                if t == "bold" || t == "700" || t == "600" || t == "800" || t == "900" { bold = true }
+                if t == "italic" || t == "oblique" { italic = true }
+                let slash = sangre.text.find(t, "/") ?? t.len()
+                let head = sangre.text.sub(t, 0, slash)
+                if head.ends_with("px") || head.ends_with("em") || head.ends_with("%") || head.ends_with("pt") || head.ends_with("vw") {
+                    if font_size(head, parent.size, vw) is .Some(x) {
+                        s.size = std.num.clamp(x, 4, 120)
+                        seen = true
+                        s.bold = bold
+                        s.italic = italic
+                        s.line = 0
+                        s.line_k = 0
+                        if slash < t.len() { set_line(mut s, t[slash + 1..t.len()], vw) }
+                    }
                 }
             }
-            if l.contains("mono") { s.mono = true }
+            if seen { s.mono = l.contains("mono") || l.contains("courier") || l.contains("consolas") || l.contains("menlo") }
         },
-        "line-height" => {
-            if l == "normal" {
-                s.line = 0
-            } else if sangre.text.parse_float(l) is .Some(f) {
-                s.line = sangre.css.pxi(f * em.to_f64())
-            } else if sangre.css.length(l, em, vw) is .Some(x) {
-                s.line = x.resolve(em)
-            }
-        },
+        "line-height" => set_line(mut s, l, vw),
         "text-align" => {
+            s.align_set = l != "start"
             s.align = match l {
                 "center" | "-webkit-center" => .Center,
                 "right" | "end" => .Right,
@@ -455,7 +666,7 @@ priv fn apply(mut s: Style, prop: str, v: str, parent: Style, vw: i64) {
             s.lower = l == "lowercase"
         },
         "white-space" => {
-            s.pre = l == "pre" || l == "pre-wrap" || l == "break-spaces"
+            s.pre = l == "pre"
             s.nowrap = l == "nowrap"
         },
         "margin" => {
@@ -519,18 +730,49 @@ priv fn apply(mut s: Style, prop: str, v: str, parent: Style, vw: i64) {
         "min-height" | "min-block-size" => { s.min_height = sangre.css.length(l, em, vw) ?? .Auto },
         "max-height" | "max-block-size" => { s.max_height = sangre.css.length(l, em, vw) ?? .Auto },
         "box-sizing" => { s.border_box = l == "border-box" },
-        "border" => set_border(mut s, l, vw),
-        "border-top" | "border-bottom" | "border-left" | "border-right" => {
-            if s.border == 0 && !l.contains("none") { set_border(mut s, l, vw) }
-        },
-        "border-width" => { if px(l, em, vw) is .Some(x) { s.border = std.num.clamp(x, 0, 12) } },
-        "border-color" => { if sangre.css.color(l) is .Some(c) { s.border_color = c } },
-        "border-style" => {
-            if l == "none" || l == "hidden" {
-                s.border = 0
-            } else if s.border == 0 {
-                s.border = 1
+        "border" => set_border(mut s, l, vw, 0, 4),
+        "border-top" => set_border(mut s, l, vw, 0, 1),
+        "border-right" | "border-inline-end" => set_border(mut s, l, vw, 1, 2),
+        "border-bottom" => set_border(mut s, l, vw, 2, 3),
+        "border-left" | "border-inline-start" => set_border(mut s, l, vw, 3, 4),
+        "border-width" => {
+            let f = four(l)
+            for k in 0..f.len() {
+                if border_width(f[k], em, vw) is .Some(x) { set_bw(mut s, k, x) }
             }
+        },
+        "border-color" => {
+            let f = four(l)
+            for k in 0..f.len() { border_color_of(mut s, k, f[k]) }
+        },
+        "border-style" => {
+            let f = four(l)
+            for k in 0..f.len() {
+                if border_style(f[k]) is .Some(on) { set_bs(mut s, k, on) }
+            }
+        },
+        "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" => {
+            if border_width(l, em, vw) is .Some(x) { set_bw(mut s, side_of(prop), x) }
+        },
+        "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" => border_color_of(mut s, side_of(prop), l),
+        "border-top-style" | "border-right-style" | "border-bottom-style" | "border-left-style" => {
+            if border_style(l) is .Some(on) { set_bs(mut s, side_of(prop), on) }
+        },
+        "border-spacing" => {
+            let t = tokens(l)
+            if !t.is_empty() {
+                s.spacing_x = std.num.clamp(px(t[0], em, vw) ?? 0, 0, 400)
+                s.spacing_y = std.num.clamp(px(t[t.len() - 1], em, vw) ?? 0, 0, 400)
+            }
+        },
+        "border-collapse" => { s.collapse = l == "collapse" },
+        "table-layout" => { s.fixed_table = l == "fixed" },
+        "word-spacing" => { s.word_sp = if l == "normal" { 0 } else { std.num.clamp(px(l, em, vw) ?? 0, -100, 400) } },
+        "vertical-align" => { s.valign = match l { "top" | "text-top" => 1, "middle" => 2, "bottom" | "text-bottom" => 3, _ => 0 } },
+        "direction" => { s.rtl = l == "rtl" },
+        "border-radius" => {
+            let t = tokens(l)
+            if !t.is_empty() { s.radius = sangre.css.length(t[0], em, vw) ?? .Auto }
         },
         "flex-direction" => {
             s.column = l.starts_with("column")
@@ -591,7 +833,15 @@ priv fn apply(mut s: Style, prop: str, v: str, parent: Style, vw: i64) {
                 s.shrink = 1
                 for x in t {
                     if sangre.text.parse_float(x) is .Some(_) {
-                        if nums == 0 { s.grow = factor(x, 1) } else { s.shrink = factor(x, 1) }
+                        if nums == 0 {
+                            s.grow = factor(x, 1)
+                        } else if nums == 1 && x == "0" && t.len() == 2 {
+                            basis = .Px { v: 0 }
+                        } else if nums == 1 {
+                            s.shrink = factor(x, 1)
+                        } else {
+                            basis = sangre.css.length(x, em, vw) ?? .Auto
+                        }
                         nums += 1
                     } else if x != "auto" {
                         basis = sangre.css.length(x, em, vw) ?? .Auto
@@ -619,13 +869,85 @@ priv fn apply(mut s: Style, prop: str, v: str, parent: Style, vw: i64) {
                 }
             }
         },
+        "grid-column-start" => {
+            let r = line_spec(l)
+            if l.starts_with("span") { s.span = r.1 } else { s.col_start = r.0 }
+        },
+        "grid-column-end" => {
+            if l.starts_with("span") {
+                s.span = line_spec(l).1
+            } else if sangre.text.parse_int(l) is .Some(m) {
+                if s.col_start > 0 && m > s.col_start { s.span = std.num.clamp(m - s.col_start, 1, 24) }
+            }
+        },
+        "grid-row" => {
+            let r = line_spec(l)
+            s.row_start = r.0
+            s.row_span = r.1
+        },
+        "grid-row-start" => {
+            let r = line_spec(l)
+            if l.starts_with("span") { s.row_span = r.1 } else { s.row_start = r.0 }
+        },
+        "grid-row-end" => {
+            if l.starts_with("span") {
+                s.row_span = line_spec(l).1
+            } else if sangre.text.parse_int(l) is .Some(m) {
+                if s.row_start > 0 && m > s.row_start { s.row_span = std.num.clamp(m - s.row_start, 1, 24) }
+            }
+        },
+        "transform" | "translate" => {
+            s.tx = .Px { v: 0 }
+            s.ty = .Px { v: 0 }
+            if prop == "translate" {
+                let t = tokens(l)
+                if !t.is_empty() && l != "none" {
+                    s.tx = sangre.css.length(t[0], em, vw) ?? s.tx
+                    if t.len() > 1 { s.ty = sangre.css.length(t[1], em, vw) ?? s.ty }
+                }
+            } else if sangre.text.find(l, "translate") is .Some(a) {
+                if sangre.text.find_from(l, "(", a) is .Some(o) {
+                    let e = sangre.text.find_from(l, ")", o) ?? l.len()
+                    let name = l[a..o]
+                    let args = sangre.css.split_list(l[o + 1..e])
+                    if !args.is_empty() {
+                        let first = sangre.css.length(args[0], em, vw) ?? .Px { v: 0 }
+                        if name == "translatey" {
+                            s.ty = first
+                        } else if name == "translatex" || name == "translate" || name == "translate3d" {
+                            s.tx = first
+                            if name != "translatex" && args.len() > 1 { s.ty = sangre.css.length(args[1], em, vw) ?? s.ty }
+                        }
+                    }
+                }
+            }
+        },
+        "aspect-ratio" => {
+            let ps = sangre.text.split(l.replace("auto", ""), "/")
+            if ps.len() == 2 {
+                let a = sangre.text.parse_float(ps[0]) ?? 0.0
+                let b = sangre.text.parse_float(ps[1]) ?? 0.0
+                if a > 0.0 && b > 0.0 { s.aspect = std.num.clamp(sangre.css.pxi(a / b * 1000.0), 1, 100000) }
+            } else if sangre.text.parse_float(ps[0]) is .Some(a) {
+                if a > 0.0 { s.aspect = std.num.clamp(sangre.css.pxi(a * 1000.0), 1, 100000) }
+            }
+        },
+        "fill" => {
+            if l == "none" || l == "transparent" { s.svg_fill_set = 2 } else if l == "currentcolor" { s.svg_fill_set = 3 } else if sangre.css.color(l) is .Some(c) { s.svg_fill = c; s.svg_fill_set = 1 }
+        },
+        "stroke" => {
+            if l == "none" || l == "transparent" { s.svg_stroke_set = 2 } else if l == "currentcolor" { s.svg_stroke_set = 3 } else if sangre.css.color(l) is .Some(c) { s.svg_stroke = c; s.svg_stroke_set = 1 }
+        },
         "mask" | "mask-image" | "-webkit-mask" | "-webkit-mask-image" => { s.masked = l != "none" },
+        "background-clip" | "-webkit-background-clip" => { s.text_clip = l == "text" },
         "visibility" => { s.hidden = l == "hidden" || l == "collapse" },
         "opacity" => {
             if sangre.text.parse_float(l) is .Some(f) {
                 if f <= 0.05 { s.hidden = true }
             }
         },
+        "-webkit-line-clamp" | "line-clamp" => { s.clamp = std.num.clamp(sangre.text.parse_int(l) ?? 0, 0, 100) },
+        "object-fit" => { s.contain = l == "contain" || l == "scale-down" },
         "list-style" | "list-style-type" => { s.bullets = !l.contains("none") },
         "float" => {
             s.float_right = l == "right"
@@ -640,8 +962,31 @@ priv fn apply(mut s: Style, prop: str, v: str, parent: Style, vw: i64) {
 
 priv fn hints(d: sangre.html.Doc, id: u64, mut s: Style, vw: i64) {
     let nd = d.nodes[id]
+    if nd.tag == "td" || nd.tag == "th" {
+        if d.ancestor(id, "table") is .Some(t) {
+            if sangre.text.parse_int(d.attr_or(t, "cellpadding")) is .Some(p) {
+                let v = std.num.clamp(p, 0, 50)
+                s.pt = v
+                s.pr = v
+                s.pb = v
+                s.pl = v
+            }
+        }
+    }
     for a in nd.attrs {
         match a.name {
+            "dir" => {
+                let v = sangre.text.lower(a.value)
+                if v == "rtl" { s.rtl = true; s.align = .Right } else if v == "ltr" { s.rtl = false; s.align = .Left }
+            },
+            "cellspacing" => {
+                if nd.tag == "table" {
+                    if sangre.text.parse_int(a.value) is .Some(p) {
+                        s.spacing_x = std.num.clamp(p, 0, 50)
+                        s.spacing_y = s.spacing_x
+                    }
+                }
+            },
             "bgcolor" => { if sangre.css.color(a.value) is .Some(c) { s.bg = .Some(c) } },
             "color" => {
                 if nd.tag == "font" {
@@ -662,17 +1007,17 @@ priv fn hints(d: sangre.html.Doc, id: u64, mut s: Style, vw: i64) {
                 }
             },
             "width" => {
-                if nd.tag == "table" || nd.tag == "td" || nd.tag == "th" || nd.tag == "img" {
-                    if sangre.css.length(a.value, 16, vw) is .Some(x) { s.width = x }
+                if nd.tag == "table" || nd.tag == "td" || nd.tag == "th" || nd.tag == "img" || nd.tag == "svg" {
+                    if sangre.css.length(a.value, s.size, vw) is .Some(x) { s.width = x }
                 }
             },
             "height" => {
-                if nd.tag == "img" {
-                    if sangre.css.length(a.value, 16, vw) is .Some(x) { s.height = x }
+                if nd.tag == "img" || nd.tag == "svg" {
+                    if sangre.css.length(a.value, s.size, vw) is .Some(x) { s.height = x }
                 }
             },
             "border" => {
-                if nd.tag == "table" && (sangre.text.parse_int(a.value) ?? 0) > 0 { s.border = 1 }
+                if nd.tag == "table" && (sangre.text.parse_int(a.value) ?? 0) > 0 { set_border(mut s, "1px solid #999999", vw, 0, 4) }
             },
             _ => {},
         }
@@ -701,7 +1046,7 @@ priv fn collect_rules(d: sangre.html.Doc, id: u64, sh: sangre.css.Sheet, ix: Ind
     for r in cands {
         if sangre.css.matches(d, id, sh.rules[r].sel) { out.push(r) }
     }
-    out.sort_by_key { r => sh.rules[r].sel.spec * 1000000 + r }
+    out.sort_by_key { r => sh.rules[r].rank() + r }
 }
 
 pub struct Styled {
@@ -710,6 +1055,16 @@ pub struct Styled {
     pub grids: Vec<sangre.grid.Template> = []
     /// Grid area names, referenced by area_id - 1.
     pub areas: Vec<str> = []
+    /// Background layers, referenced by bg_id - 1.
+    pub bgs: Vec<sangre.bg.Layer> = []
+    /// Generated ::before and ::after text, referenced by gen_b and gen_a - 1.
+    pub gens: Vec<Gen> = []
+}
+
+/// Text generated by a ::before or ::after rule.
+pub struct Gen {
+    pub text: str
+    pub style: Style
 }
 
 priv fn family_face(v: str, fams: Vec<str>) -> u64 {
@@ -723,19 +1078,74 @@ priv fn family_face(v: str, fams: Vec<str>) -> u64 {
     0
 }
 
-priv fn extra(mut s: Style, prop: str, v: str, vw: i64, mut grids: Vec<sangre.grid.Template>, mut areas: Vec<str>, fams: Vec<str>) {
+priv fn extra(mut s: Style, prop: str, v: str, vw: i64, mut grids: Vec<sangre.grid.Template>, mut areas: Vec<str>, mut bgs: Vec<sangre.bg.Layer>, fams: Vec<str>) {
     match prop {
-        "grid-template-columns" | "grid-template-areas" | "grid-template" => {
+        "background" => {
+            if v.contains("url(") || v.contains("gradient(") || v.contains("repeat") || v.contains("/") {
+                let top = sangre.bg.shorthand(v, s.size, vw)
+                let next = sangre.bg.second_layer(v)
+                if !next.is_empty() {
+                    bgs.push(sangre.bg.one_layer(next, s.size, vw))
+                    top.under = bgs.len()
+                }
+                bgs.push(move top)
+                s.bg_id = bgs.len()
+            } else {
+                s.bg_id = 0
+            }
+        },
+        "background-image" | "background-size" | "background-position" | "background-repeat" => {
+            let l = if s.bg_id > 0 { bgs[s.bg_id - 1].clone() } else { sangre.bg.Layer {} }
+            let one = sangre.bg.first_layer(v)
+            if prop == "background-image" {
+                let next = sangre.bg.second_layer(v)
+                let u = if l.under > 0 { bgs[l.under - 1].clone() } else { l.clone() }
+                u.under = 0
+                l.under = 0
+                if !next.is_empty() {
+                    u.set_image(next)
+                    bgs.push(move u)
+                    l.under = bgs.len()
+                }
+            } else if l.under > 0 {
+                let u = bgs[l.under - 1].clone()
+                let ps = sangre.css.split_list(v)
+                let two = if ps.len() > 1 { ps[1].clone() } else { one.clone() }
+                match prop {
+                    "background-size" => u.set_size(two, s.size, vw),
+                    "background-position" => u.set_position(two, s.size, vw),
+                    _ => u.set_repeat(two),
+                }
+                bgs.push(move u)
+                l.under = bgs.len()
+            }
+            match prop {
+                "background-image" => l.set_image(one),
+                "background-size" => l.set_size(one, s.size, vw),
+                "background-position" => l.set_position(one, s.size, vw),
+                _ => l.set_repeat(one),
+            }
+            bgs.push(move l)
+            s.bg_id = bgs.len()
+        },
+        "grid-template-columns" | "grid-template-areas" | "grid-template" | "grid-template-rows" | "grid-auto-rows" | "grid-auto-flow" => {
             let t = if s.grid_id > 0 { grids[s.grid_id - 1].clone() } else { sangre.grid.Template {} }
             if prop == "grid-template-columns" {
                 t.cols = sangre.grid.parse_tracks(v, s.size, vw)
                 t.lines = sangre.grid.parse_lines(v)
             } else if prop == "grid-template-areas" {
                 t.areas = sangre.grid.parse_areas(v)
+            } else if prop == "grid-template-rows" {
+                t.rows = sangre.grid.parse_tracks(v, s.size, vw)
+            } else if prop == "grid-auto-rows" {
+                t.auto_rows = sangre.grid.parse_tracks(v, s.size, vw)
+            } else if prop == "grid-auto-flow" {
+                t.by_column = v.contains("column")
             } else {
                 if sangre.text.rfind(v, "/") is .Some(i) {
                     t.cols = sangre.grid.parse_tracks(v[i + 1..v.len()], s.size, vw)
                     t.areas = sangre.grid.parse_areas(v[0..i])
+                    t.rows = sangre.grid.template_rows(v[0..i], s.size, vw)
                 }
             }
             grids.push(move t)
@@ -751,6 +1161,8 @@ priv fn extra(mut s: Style, prop: str, v: str, vw: i64, mut grids: Vec<sangre.gr
                 let col = if ps.len() >= 4 { "${ps[1]}/${ps[3]}" } else { ps[1].clone() }
                 let copy = s
                 apply(mut s, "grid-column", col, copy, vw)
+                let row = if ps.len() >= 3 { "${ps[0]}/${ps[2]}" } else { ps[0].clone() }
+                apply(mut s, "grid-row", row, copy, vw)
             }
         },
         "font-family" => { s.web = family_face(v, fams) },
@@ -774,12 +1186,20 @@ priv fn extra(mut s: Style, prop: str, v: str, vw: i64, mut grids: Vec<sangre.gr
 pub fn compute(d: sangre.html.Doc, author: sangre.css.Sheet, fams: Vec<str>) -> Styled {
     let grids: Vec<sangre.grid.Template> = []
     let areas: Vec<str> = []
+    let bgs: Vec<sangre.bg.Layer> = []
+    let gens: Vec<Gen> = []
+    let counters: Map<str, i64> = Map.new()
+    let bsh = sangre.css.Sheet { rules: author.before.clone(), viewport: author.viewport }
+    let ash = sangre.css.Sheet { rules: author.after.clone(), viewport: author.viewport }
+    let bix = index(bsh)
+    let xix = index(ash)
     let vw = author.viewport
     let ua = sangre.css.Sheet { viewport: vw }
     ua.add(UA)
     let uix = index(ua)
     let aix = index(author)
     let vars: Map<str, str> = Map.new()
+    for p in author.props { vars.insert(p.prop.clone(), p.value.clone()) }
     if d.first("html") is .None {
         for r in author.rules {
             let p = r.sel.parts
@@ -790,11 +1210,16 @@ pub fn compute(d: sangre.html.Doc, author: sangre.css.Sheet, fams: Vec<str>) -> 
             }
         }
     }
+    let rem: i64 = 16
+    // Open scopes of custom properties, so a subtree's variables do not leak.
+    let scopes: Vec<Scope> = []
+    let in_svg: Vec<bool> = Vec.filled(d.nodes.len(), false)
     let styles: Vec<Style> = Vec.with_capacity(d.nodes.len())
     styles.push(Style { display: .Block })
     for id in 1..d.nodes.len() {
         let nd = d.nodes[id]
         let parent = styles[nd.parent]
+        in_svg[id] = in_svg[nd.parent] || d.nodes[nd.parent].tag == "svg"
         if nd.kind != .Element {
             let t = inherit(parent)
             if parent.display == .Inline || parent.display == .InlineBlock { t.bg = parent.bg }
@@ -807,6 +1232,19 @@ pub fn compute(d: sangre.html.Doc, author: sangre.css.Sheet, fams: Vec<str>) -> 
             styles.push(s)
             continue
         }
+        while !scopes.is_empty() && !inside(d, id, scopes[scopes.len() - 1].node) {
+            let sc = scopes.pop() ?? Scope { node: 0 }
+            let k = sc.saved.len()
+            while k > 0 {
+                k -= 1
+                let e = sc.saved[k]
+                if e.1 {
+                    vars.insert(e.0.clone(), e.2.clone())
+                } else {
+                    let _ = vars.remove(e.0)
+                }
+            }
+        }
         let s = inherit(parent)
         if nd.tag == "table" { s.align = .Left }
         let ur: Vec<u64> = []
@@ -814,17 +1252,39 @@ pub fn compute(d: sangre.html.Doc, author: sangre.css.Sheet, fams: Vec<str>) -> 
         let ar: Vec<u64> = []
         collect_rules(d, id, author, aix, mut ar)
         let inline_decls = if d.attr(id, "style") is .Some(st) { sangre.css.parse_decls(st) } else { [] }
+        let scope = Scope { node: id }
         for r in ar {
             for dc in author.rules[r].decls {
-                if dc.prop.starts_with("--") { vars.insert(dc.prop.clone(), dc.value.clone()) }
+                if dc.prop.starts_with("--") { scope.set(mut vars, dc.prop, dc.value) }
             }
         }
         for dc in inline_decls {
-            if dc.prop.starts_with("--") { vars.insert(dc.prop.clone(), dc.value.clone()) }
+            if dc.prop.starts_with("--") { scope.set(mut vars, dc.prop, dc.value) }
+        }
+        if !scope.saved.is_empty() { scopes.push(move scope) }
+        if in_svg[id] {
+            // SVG children only need paint properties.
+            for r in ar {
+                for dc in author.rules[r].decls {
+                    if dc.prop == "fill" || dc.prop == "stroke" || dc.prop == "color" || dc.prop == "display" || dc.prop == "opacity" {
+                        let v = expand_vars(dc.value, vars, 0)
+                        if !v.is_empty() { apply(mut s, dc.prop, v, parent, vw) }
+                    }
+                }
+            }
+            for dc in inline_decls {
+                if dc.prop == "fill" || dc.prop == "stroke" || dc.prop == "color" || dc.prop == "display" || dc.prop == "opacity" {
+                    let v = expand_vars(dc.value, vars, 0)
+                    if !v.is_empty() { apply(mut s, dc.prop, v, parent, vw) }
+                }
+            }
+            styles.push(s)
+            continue
         }
         // Font size first so em units resolve against the element's own size.
         for pass in 0..2 {
             let want_size = pass == 0
+            if !want_size && nd.tag == "html" { rem = s.size }
             for r in ur {
                 for dc in ua.rules[r].decls {
                     if is_size(dc.prop) == want_size { apply(mut s, dc.prop, dc.value, parent, vw) }
@@ -838,9 +1298,10 @@ pub fn compute(d: sangre.html.Doc, author: sangre.css.Sheet, fams: Vec<str>) -> 
                         if is_size(dc.prop) != want_size { continue }
                         if !known(dc.prop) { continue }
                         let v = expand_vars(dc.value, vars, 0)
+                        if rem != 16 { v = sangre.css.with_rem(v, rem) }
                         if !v.is_empty() {
                             apply(mut s, dc.prop, v, parent, vw)
-                            extra(mut s, dc.prop, v, vw, mut grids, mut areas, fams)
+                            extra(mut s, dc.prop, v, vw, mut grids, mut areas, mut bgs, fams)
                         }
                     }
                 }
@@ -848,27 +1309,229 @@ pub fn compute(d: sangre.html.Doc, author: sangre.css.Sheet, fams: Vec<str>) -> 
                     if dc.important != (imp == 1) || dc.prop.starts_with("--") { continue }
                     if is_size(dc.prop) != want_size { continue }
                     let v = expand_vars(dc.value, vars, 0)
+                    if rem != 16 { v = sangre.css.with_rem(v, rem) }
                     if !v.is_empty() {
                         apply(mut s, dc.prop, v, parent, vw)
-                        extra(mut s, dc.prop, v, vw, mut grids, mut areas, fams)
+                        extra(mut s, dc.prop, v, vw, mut grids, mut areas, mut bgs, fams)
                     }
                 }
             }
         }
+        finish_border(mut s)
+        if s.rtl && !s.align_set { s.align = .Right }
+        if (!bsh.rules.is_empty() || !ash.rules.is_empty()) && s.display != .None && gens.len() < 2000 {
+            for r in ar {
+                for dc in author.rules[r].decls {
+                    if dc.prop == "counter-reset" || dc.prop == "counter-increment" || dc.prop == "counter-set" { count(mut counters, dc.prop, dc.value) }
+                }
+            }
+            for dc in inline_decls {
+                if dc.prop == "counter-reset" || dc.prop == "counter-increment" || dc.prop == "counter-set" { count(mut counters, dc.prop, dc.value) }
+            }
+            if generate(d, id, s, bsh, bix, counters, vars, vw) is .Some(g) {
+                gens.push(g.clone())
+                s.gen_b = gens.len()
+            }
+            if generate(d, id, s, ash, xix, counters, vars, vw) is .Some(g) {
+                gens.push(g.clone())
+                s.gen_a = gens.len()
+            }
+        }
         if s.display == .Grid && s.grid_id == 0 { s.display = .Block }
+        // Text-clipped gradients are approximated by their first stop as the text color.
+        if s.text_clip {
+            if s.bg_id > 0 && !bgs[s.bg_id - 1].stops.is_empty() { s.color = bgs[s.bg_id - 1].stops[0].color }
+            s.bg = .None
+            s.bg_id = 0
+        }
         // Masks are not drawn, so a masked fill would show as a solid block.
-        if s.masked { s.bg = .None }
+        if s.masked {
+            s.bg = .None
+            s.bg_id = 0
+        }
         if s.absolute {
             if s.hidden || s.width == (.Px { v: 1 }) || s.height == (.Px { v: 1 }) || s.width == (.Px { v: 0 }) || s.height == (.Px { v: 0 }) { s.display = .None }
             if s.left is .Px { v } { if v <= -900 { s.display = .None } }
             if s.top is .Px { v } { if v <= -900 { s.display = .None } }
             if s.display == .Inline || s.display == .InlineBlock { s.display = .Block }
         }
-        if s.height == (.Px { v: 0 }) && (s.hidden || s.overflow_hidden) { s.display = .None }
+        if s.height == (.Px { v: 0 }) && (s.hidden || (s.overflow_hidden && (s.border_box || s.pt + s.pb == 0))) { s.display = .None }
         if s.max_height == (.Px { v: 0 }) && s.overflow_hidden { s.display = .None }
+        if s.line_k > 0 { s.line = (s.size * s.line_k + 50) / 100 }
+        if nd.tag == "button" && s.display != .None && !nd.children.is_empty() {
+            let plain = s.bg == .Some(0xe8e8e8) && s.border == 1 && s.display == .InlineBlock
+            let rich = has_element(d, id)
+            if rich || (!plain && (s.bg.is_none() || s.display != .InlineBlock)) {
+                s.styled_button = true
+                if s.display == .Flex || s.display == .Grid || s.display == .Block {
+                    if s.display == .Block {
+                        s.display = .InlineBlock
+                    } else {
+                        s.inline_flex = true
+                    }
+                }
+            }
+        }
         styles.push(s)
     }
-    Styled { styles: move styles, grids: move grids, areas: move areas }
+    Styled { styles: move styles, grids: move grids, areas: move areas, bgs: move bgs, gens: move gens }
+}
+
+priv fn count(mut counters: Map<str, i64>, prop: str, v: str) {
+    let t = tokens(v)
+    let k: u64 = 0
+    while k < t.len() {
+        let name = t[k].clone()
+        k += 1
+        if name == "none" { continue }
+        let n: i64 = if prop == "counter-increment" { 1 } else { 0 }
+        if k < t.len() {
+            let raw = t[k]
+            let digits = if raw.starts_with("+") { raw[1..raw.len()] } else { raw[0..raw.len()] }
+            if sangre.text.parse_int(digits) is .Some(x) {
+                n = x
+                k += 1
+            }
+        }
+        let old = counters.get(name) ?? 0
+        counters.insert(move name, if prop == "counter-increment" { old + n } else { n })
+    }
+}
+
+priv fn content_text(d: sangre.html.Doc, id: u64, v: str, counters: Map<str, i64>) -> Option<str> {
+    let out = ""
+    let i: u64 = 0
+    let n = v.len()
+    let any = false
+    while i < n {
+        let b = v.byte(i)
+        if sangre.text.is_space(b) {
+            i += 1
+            continue
+        }
+        if b == '"' || b == '\'' {
+            let st = i + 1
+            i = st
+            while i < n && v.byte(i) != b {
+                if v.byte(i) == '\\' {
+                    out.push(v[st..i])
+                    i += 1
+                    if i >= n { return .None }
+                    let cp: i64 = 0
+                    let k: u64 = 0
+                    while i < n && k < 6 && sangre.text.hex_val(v.byte(i)) >= 0 {
+                        cp = cp * 16 + sangre.text.hex_val(v.byte(i))
+                        i += 1
+                        k += 1
+                    }
+                    if k == 0 {
+                        let (c, l) = sangre.text.scalar_at(v, i)
+                        out.push_scalar(c)
+                        i += l
+                    } else {
+                        if i < n && v.byte(i) == ' ' { i += 1 }
+                        if cp >= 0xE000 && cp <= 0xF8FF || cp >= 0xF0000 {
+                            out.push_scalar(0xE000)
+                        } else if cp == 10 {
+                            out.push(" ")
+                        } else if cp >= 32 && cp < 0x110000 && (cp < 0xD800 || cp > 0xDFFF) {
+                            out.push_scalar(cp.to_u32())
+                        }
+                    }
+                    st = i
+                    continue
+                }
+                i += 1
+            }
+            if i >= n { return .None }
+            out.push(v[st..i])
+            i += 1
+            any = true
+            continue
+        }
+        let .Some(o) = sangre.text.find_from(v, "(", i) else { return .None }
+        let .Some(e) = sangre.text.find_from(v, ")", o) else { return .None }
+        let f = sangre.text.lower(v[i..o])
+        let arg = v[o + 1..e].trim()
+        if f == "counter" {
+            let name = sangre.text.split(arg, ",")[0].trim()
+            let c = counters.get(name) ?? 0
+            out.push("$c")
+        } else if f == "attr" {
+            out.push(d.attr_or(id, arg))
+        } else {
+            return .None
+        }
+        any = true
+        i = e + 1
+    }
+    if any { .Some(out) } else { .None }
+}
+
+priv fn generate(d: sangre.html.Doc, id: u64, host: Style, sh: sangre.css.Sheet, ix: Index, counters: Map<str, i64>, vars: Map<str, str>, vw: i64) -> Option<Gen> {
+    if sh.rules.is_empty() { return .None }
+    let rs: Vec<u64> = []
+    collect_rules(d, id, sh, ix, mut rs)
+    if rs.is_empty() { return .None }
+    let content = ""
+    for r in rs {
+        for dc in sh.rules[r].decls {
+            if dc.prop == "content" { content = expand_vars(dc.value, vars, 0) }
+        }
+    }
+    if content.is_empty() { return .None }
+    let .Some(t) = content_text(d, id, content, counters) else { return .None }
+    if t.is_empty() { return .None }
+    let g = inherit(host)
+    for pass in 0..2 {
+        for r in rs {
+            for dc in sh.rules[r].decls {
+                if is_size(dc.prop) != (pass == 0) || !known(dc.prop) { continue }
+                let v = expand_vars(dc.value, vars, 0)
+                if !v.is_empty() { apply(mut g, dc.prop, v, host, vw) }
+            }
+        }
+    }
+    finish_border(mut g)
+    if g.display == .None || g.hidden || g.absolute || g.float_left || g.float_right { return .None }
+    if g.display != .Inline && g.display != .InlineBlock { return .None }
+    if t.contains("\u{E000}") {
+        // Private-use glyphs come from icon fonts; keep their space.
+        if t != "\u{E000}" { return .None }
+        g.icon = true
+        return .Some(Gen { text: "icon", style: g })
+    }
+    .Some(Gen { text: sangre.text.own(t), style: g })
+}
+
+priv fn has_element(d: sangre.html.Doc, id: u64) -> bool {
+    for ch in d.nodes[id].children {
+        if d.nodes[ch].kind == .Element { return true }
+    }
+    false
+}
+
+priv struct Scope {
+    node: u64
+    saved: Vec<(str, bool, str)> = []
+}
+
+priv fn Scope.set(mut sc: Scope, mut vars: Map<str, str>, name: str, value: str) {
+    if vars.get_view(name) is .Some(old) {
+        sc.saved.push((sangre.text.own(name), true, sangre.text.own(old)))
+    } else {
+        sc.saved.push((sangre.text.own(name), false, ""))
+    }
+    vars.insert(sangre.text.own(name), sangre.text.own(value))
+}
+
+priv fn inside(d: sangre.html.Doc, id: u64, root: u64) -> bool {
+    let p = d.nodes[id].parent
+    while p != 0 {
+        if p == root { return true }
+        p = d.nodes[p].parent
+    }
+    false
 }
 
 priv fn is_size(p: str) -> bool { p == "font-size" || p == "font" }
@@ -877,23 +1540,24 @@ priv fn known(p: str) -> bool {
     if p.is_empty() { return false }
     let b = p.byte(0)
     match b {
-        'd' => p == "display",
+        'd' => p == "display" || p == "direction",
         'c' => p == "color" || p == "clear" || p == "column-gap" || p == "clip" || p == "clip-path",
         'b' => p.starts_with("background") || p.starts_with("border") || p == "box-sizing" || p == "block-size" || p == "bottom",
-        'f' => p.starts_with("font") || p.starts_with("flex") || p == "float",
-        'l' => p == "line-height" || p.starts_with("list-style") || p == "left",
-        't' => p.starts_with("text-") || p == "top",
-        'w' => p == "width" || p == "white-space",
+        'f' => p.starts_with("font") || p.starts_with("flex") || p == "float" || p == "fill",
+        's' => p == "stroke",
+        'l' => p == "line-height" || p == "line-clamp" || p.starts_with("list-style") || p == "left",
+        't' => p.starts_with("text-") || p == "table-layout" || p == "top" || p == "transform" || p == "translate",
+        'w' => p == "width" || p == "white-space" || p == "word-spacing",
         'm' => p.starts_with("margin") || p.starts_with("max-") || p.starts_with("min-") || p == "mask" || p == "mask-image",
-        '-' => p == "-webkit-mask" || p == "-webkit-mask-image",
+        '-' => p == "-webkit-mask" || p == "-webkit-line-clamp" || p == "-webkit-mask-image" || p == "-webkit-background-clip" || p.starts_with("-sangre-"),
         'p' => p.starts_with("padding") || p == "position" || p == "place-items",
         'h' => p == "height",
         'i' => p == "inline-size" || p.starts_with("inset"),
         'j' => p == "justify-content",
-        'a' => p == "align-items" || p == "align-self",
+        'a' => p == "align-items" || p == "align-self" || p == "aspect-ratio",
         'g' => p == "gap" || p.starts_with("grid-"),
-        'v' => p == "visibility",
-        'o' => p == "opacity" || p == "order" || p.starts_with("overflow"),
+        'v' => p == "visibility" || p == "vertical-align",
+        'o' => p == "opacity" || p == "object-fit" || p == "order" || p.starts_with("overflow"),
         'r' => p == "right" || p == "row-gap",
         'z' => p == "z-index",
         _ => false,
@@ -901,7 +1565,9 @@ priv fn known(p: str) -> bool {
 }
 
 pub fn Style.line_h(s: Style) -> i64 {
-    let natural = s.size * 13 / 10
+    let natural = (s.size * 115 + 50) / 100
+    let low = std.num.max(s.size / 2, 1)
+    if s.line_k > 0 { return std.num.clamp((s.size * s.line_k + 50) / 100, low, std.num.max(s.size * 3, 120)) }
     if s.line <= 0 { return natural }
-    std.num.clamp(s.line, s.size, s.size * 3)
+    std.num.clamp(s.line, low, std.num.max(s.size * 3, 120))
 }

@@ -1,0 +1,884 @@
+namespace sangre.svg
+
+priv const PI: f64 = 3.14159265358979
+
+@derive(Copy)
+pub struct Mat {
+    pub a: f64 = 1.0
+    pub b: f64 = 0.0
+    pub c: f64 = 0.0
+    pub d: f64 = 1.0
+    pub e: f64 = 0.0
+    pub f: f64 = 0.0
+}
+
+pub fn Mat.mul(m: Mat, o: Mat) -> Mat {
+    Mat {
+        a: m.a * o.a + m.c * o.b,
+        b: m.b * o.a + m.d * o.b,
+        c: m.a * o.c + m.c * o.d,
+        d: m.b * o.c + m.d * o.d,
+        e: m.a * o.e + m.c * o.f + m.e,
+        f: m.b * o.e + m.d * o.f + m.f,
+    }
+}
+
+pub fn Mat.x(m: Mat, x: f64, y: f64) -> f64 { m.a * x + m.c * y + m.e }
+pub fn Mat.y(m: Mat, x: f64, y: f64) -> f64 { m.b * x + m.d * y + m.f }
+
+priv fn Mat.scale(m: Mat) -> f64 { (m.a * m.d - m.b * m.c).abs().sqrt() }
+
+pub fn translate(x: f64, y: f64) -> Mat { Mat { e: x, f: y } }
+pub fn scaling(x: f64, y: f64) -> Mat { Mat { a: x, d: y } }
+
+priv struct Nums {
+    s: str
+    i: u64 = 0
+}
+
+priv fn Nums.skip(mut n: Nums) {
+    while n.i < n.s.len() && (sangre.text.is_space(n.s.byte(n.i)) || n.s.byte(n.i) == ',') { n.i += 1 }
+}
+
+priv fn Nums.more(mut n: Nums) -> bool {
+    n.skip()
+    if n.i >= n.s.len() { return false }
+    let c = n.s.byte(n.i)
+    sangre.text.is_digit(c) || c == '.' || c == '-' || c == '+'
+}
+
+priv fn Nums.next(mut n: Nums) -> f64 {
+    n.skip()
+    let st = n.i
+    let len = n.s.len()
+    if n.i < len && (n.s.byte(n.i) == '-' || n.s.byte(n.i) == '+') { n.i += 1 }
+    let dot = false
+    while n.i < len {
+        let c = n.s.byte(n.i)
+        if sangre.text.is_digit(c) {
+            n.i += 1
+        } else if c == '.' && !dot {
+            dot = true
+            n.i += 1
+        } else {
+            break
+        }
+    }
+    if n.i < len && (n.s.byte(n.i) == 'e' || n.s.byte(n.i) == 'E') {
+        let k = n.i + 1
+        if k < len && (n.s.byte(k) == '-' || n.s.byte(k) == '+') { k += 1 }
+        if k < len && sangre.text.is_digit(n.s.byte(k)) {
+            n.i = k
+            while n.i < len && sangre.text.is_digit(n.s.byte(n.i)) { n.i += 1 }
+        }
+    }
+    if n.i == st {
+        n.i = std.num.min(n.i + 1, len)
+        return 0.0
+    }
+    (sangre.text.parse_float(n.s[st..n.i]) ?? 0.0).clamp(-10000000.0, 10000000.0)
+}
+
+priv fn Nums.flag(mut n: Nums) -> bool {
+    n.skip()
+    if n.i >= n.s.len() { return false }
+    let c = n.s.byte(n.i)
+    n.i += 1
+    c == '1'
+}
+
+pub fn numbers(s: str) -> Vec<f64> {
+    let n = Nums { s: sangre.text.own(s) }
+    let out: Vec<f64> = []
+    while n.more() && out.len() < 100000 { out.push(n.next()) }
+    out
+}
+
+pub fn parse_transform(s: str) -> Mat {
+    let m = Mat {}
+    let i: u64 = 0
+    while sangre.text.find_from(s, "(", i) is .Some(o) {
+        let .Some(e) = sangre.text.find_from(s, ")", o) else { break }
+        let name = sangre.text.own(s[i..o]).replace(",", " ").trim()
+        let v = numbers(s[o + 1..e])
+        i = e + 1
+        let t = match name {
+            "matrix" => if v.len() == 6 { Mat { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] } } else { Mat {} },
+            "translate" => if v.len() >= 2 { translate(v[0], v[1]) } else if v.len() == 1 { translate(v[0], 0.0) } else { Mat {} },
+            "scale" => if v.len() >= 2 { scaling(v[0], v[1]) } else if v.len() == 1 { scaling(v[0], v[0]) } else { Mat {} },
+            "rotate" => if v.is_empty() { Mat {} } else {
+                let r = v[0] * PI / 180.0
+                let rot = Mat { a: r.cos(), b: r.sin(), c: -r.sin(), d: r.cos() }
+                if v.len() >= 3 { translate(v[1], v[2]).mul(rot).mul(translate(-v[1], -v[2])) } else { rot }
+            },
+            "skewX" | "skewx" => if v.is_empty() { Mat {} } else { Mat { c: (v[0] * PI / 180.0).tan() } },
+            "skewY" | "skewy" => if v.is_empty() { Mat {} } else { Mat { b: (v[0] * PI / 180.0).tan() } },
+            _ => Mat {},
+        }
+        m = m.mul(t)
+    }
+    m
+}
+
+@derive(Copy)
+pub struct Pt {
+    pub x: f64
+    pub y: f64
+}
+
+pub struct Sub {
+    pub pts: Vec<Pt> = []
+    pub closed: bool = false
+}
+
+priv struct Pen {
+    subs: Vec<Sub> = []
+    m: Mat
+    x: f64 = 0.0
+    y: f64 = 0.0
+    sx: f64 = 0.0
+    sy: f64 = 0.0
+    open: bool = false
+    tol: f64 = 0.25
+}
+
+priv fn Pen.move_to(mut p: Pen, x: f64, y: f64) {
+    p.subs.push(Sub { pts: [Pt { x: p.m.x(x, y), y: p.m.y(x, y) }] })
+    p.x = x
+    p.y = y
+    p.sx = x
+    p.sy = y
+    p.open = true
+}
+
+priv fn Pen.line_to(mut p: Pen, x: f64, y: f64) {
+    if !p.open { p.move_to(p.x, p.y) }
+    let k = p.subs.len() - 1
+    p.subs[k].pts.push(Pt { x: p.m.x(x, y), y: p.m.y(x, y) })
+    p.x = x
+    p.y = y
+}
+
+priv fn Pen.close(mut p: Pen) {
+    if p.open {
+        let k = p.subs.len() - 1
+        p.subs[k].closed = true
+        p.x = p.sx
+        p.y = p.sy
+        p.open = false
+    }
+}
+
+priv fn steps(len: f64) -> i64 { std.num.clamp((len / 3.0).ceil().to_i64(), 2, 48) }
+
+priv fn Pen.cubic(mut p: Pen, x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64) {
+    let x0 = p.x
+    let y0 = p.y
+    let len = ((x1 - x0).abs() + (y1 - y0).abs() + (x2 - x1).abs() + (y2 - y1).abs() + (x - x2).abs() + (y - y2).abs()) * p.m.scale()
+    let n = steps(len)
+    for k in 1..n + 1 {
+        let t = k.to_f64() / n.to_f64()
+        let u = 1.0 - t
+        let bx = u * u * u * x0 + 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t * x
+        let by = u * u * u * y0 + 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t * y
+        p.line_to(bx, by)
+    }
+}
+
+priv fn Pen.quad(mut p: Pen, x1: f64, y1: f64, x: f64, y: f64) {
+    let x0 = p.x
+    let y0 = p.y
+    p.cubic(x0 + 2.0 / 3.0 * (x1 - x0), y0 + 2.0 / 3.0 * (y1 - y0), x + 2.0 / 3.0 * (x1 - x), y + 2.0 / 3.0 * (y1 - y), x, y)
+}
+
+priv fn Pen.arc(mut p: Pen, rx0: f64, ry0: f64, rot: f64, large: bool, sweep: bool, x: f64, y: f64) {
+    let x0 = p.x
+    let y0 = p.y
+    let rx = rx0.abs()
+    let ry = ry0.abs()
+    if rx == 0.0 || ry == 0.0 || (x0 == x && y0 == y) {
+        p.line_to(x, y)
+        return
+    }
+    let ph = rot * PI / 180.0
+    let cs = ph.cos()
+    let sn = ph.sin()
+    let dx = (x0 - x) / 2.0
+    let dy = (y0 - y) / 2.0
+    let x1 = cs * dx + sn * dy
+    let y1 = -sn * dx + cs * dy
+    let lam = x1 * x1 / (rx * rx) + y1 * y1 / (ry * ry)
+    if lam > 1.0 {
+        rx *= lam.sqrt()
+        ry *= lam.sqrt()
+    }
+    let num = rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1
+    let den = rx * rx * y1 * y1 + ry * ry * x1 * x1
+    let co = if den == 0.0 { 0.0 } else { std.num.max(num / den, 0.0).sqrt() }
+    if large == sweep { co = -co }
+    let cx1 = co * rx * y1 / ry
+    let cy1 = -co * ry * x1 / rx
+    let cx = cs * cx1 - sn * cy1 + (x0 + x) / 2.0
+    let cy = sn * cx1 + cs * cy1 + (y0 + y) / 2.0
+    let a0 = ((y1 - cy1) / ry).atan2((x1 - cx1) / rx)
+    let a1 = ((-y1 - cy1) / ry).atan2((-x1 - cx1) / rx)
+    let da = a1 - a0
+    if sweep && da < 0.0 { da += 2.0 * PI }
+    if !sweep && da > 0.0 { da -= 2.0 * PI }
+    let n = steps(da.abs() * std.num.max(rx, ry) * p.m.scale())
+    for k in 1..n {
+        let a = a0 + da * k.to_f64() / n.to_f64()
+        let ex = rx * a.cos()
+        let ey = ry * a.sin()
+        p.line_to(cx + cs * ex - sn * ey, cy + sn * ex + cs * ey)
+    }
+    p.line_to(x, y)
+}
+
+priv fn Pen.ellipse(mut p: Pen, cx: f64, cy: f64, rx: f64, ry: f64) {
+    let n = std.num.clamp((2.0 * PI * std.num.max(rx, ry) * p.m.scale() / 3.0).ceil().to_i64(), 12, 96)
+    p.move_to(cx + rx, cy)
+    for k in 1..n {
+        let a = 2.0 * PI * k.to_f64() / n.to_f64()
+        p.line_to(cx + rx * a.cos(), cy + ry * a.sin())
+    }
+    p.close()
+}
+
+/// Flattens an SVG path into polylines in device space.
+pub fn path(d: str, m: Mat) -> Vec<Sub> {
+    let p = Pen { m }
+    let n = Nums { s: sangre.text.own(d) }
+    let cmd: u8 = 0
+    let lx: f64 = 0.0
+    let ly: f64 = 0.0
+    let prev: u8 = 0
+    let guard: u64 = 0
+    while guard < 200000 {
+        guard += 1
+        n.skip()
+        if n.i >= n.s.len() { break }
+        let c = n.s.byte(n.i)
+        if sangre.text.is_alpha(c) {
+            cmd = c
+            n.i += 1
+        } else if cmd == 0 || !n.more() {
+            break
+        }
+        let rel = cmd >= 'a'
+        let up = if rel { cmd - 32 } else { cmd }
+        let ox = if rel { p.x } else { 0.0 }
+        let oy = if rel { p.y } else { 0.0 }
+        if up != 'Z' && !n.more() { break }
+        match up {
+            'M' => {
+                let x = n.next() + ox
+                let y = n.next() + oy
+                p.move_to(x, y)
+                cmd = if rel { 'l' } else { 'L' }
+            },
+            'L' => {
+                let x = n.next() + ox
+                let y = n.next() + oy
+                p.line_to(x, y)
+            },
+            'H' => {
+                let x = n.next() + ox
+                p.line_to(x, p.y)
+            },
+            'V' => {
+                let y = n.next() + oy
+                p.line_to(p.x, y)
+            },
+            'C' => {
+                let x1 = n.next() + ox
+                let y1 = n.next() + oy
+                let x2 = n.next() + ox
+                let y2 = n.next() + oy
+                let x = n.next() + ox
+                let y = n.next() + oy
+                p.cubic(x1, y1, x2, y2, x, y)
+                lx = x2
+                ly = y2
+            },
+            'S' => {
+                let x1 = if prev == 'C' || prev == 'S' { 2.0 * p.x - lx } else { p.x }
+                let y1 = if prev == 'C' || prev == 'S' { 2.0 * p.y - ly } else { p.y }
+                let x2 = n.next() + ox
+                let y2 = n.next() + oy
+                let x = n.next() + ox
+                let y = n.next() + oy
+                p.cubic(x1, y1, x2, y2, x, y)
+                lx = x2
+                ly = y2
+            },
+            'Q' => {
+                let x1 = n.next() + ox
+                let y1 = n.next() + oy
+                let x = n.next() + ox
+                let y = n.next() + oy
+                p.quad(x1, y1, x, y)
+                lx = x1
+                ly = y1
+            },
+            'T' => {
+                let x1 = if prev == 'Q' || prev == 'T' { 2.0 * p.x - lx } else { p.x }
+                let y1 = if prev == 'Q' || prev == 'T' { 2.0 * p.y - ly } else { p.y }
+                let x = n.next() + ox
+                let y = n.next() + oy
+                p.quad(x1, y1, x, y)
+                lx = x1
+                ly = y1
+            },
+            'A' => {
+                let rx = n.next()
+                let ry = n.next()
+                let rot = n.next()
+                let large = n.flag()
+                let sweep = n.flag()
+                let x = n.next() + ox
+                let y = n.next() + oy
+                p.arc(rx, ry, rot, large, sweep, x, y)
+            },
+            'Z' => {
+                p.close()
+                cmd = 0
+            },
+            _ => { break },
+        }
+        prev = up
+    }
+    move p.subs
+}
+
+pub struct Raster {
+    pub w: i64
+    pub h: i64
+    /// Premultiplied RGBA accumulation.
+    pub acc: Vec<f64>
+}
+
+pub fn Raster.new(w: i64, h: i64) -> Raster {
+    Raster { w, h, acc: Vec.filled((w * h * 4).to_u64(), 0.0) }
+}
+
+@derive(Copy)
+priv struct Edge {
+    x0: f64
+    y0: f64
+    x1: f64
+    y1: f64
+    dir: i64
+}
+
+/// Fills polygons with 4x vertical supersampling and exact horizontal coverage.
+pub fn Raster.fill(mut r: Raster, subs: Vec<Sub>, color: u32, alpha: f64, evenodd: bool) {
+    let edges: Vec<Edge> = []
+    let top: f64 = 1.0e18
+    let bot: f64 = -1.0e18
+    for s in subs {
+        let n = s.pts.len()
+        if n < 2 { continue }
+        for k in 0..n {
+            let a = s.pts[k]
+            let b = s.pts[(k + 1) % n]
+            if a.y == b.y { continue }
+            if a.y < b.y {
+                edges.push(Edge { x0: a.x, y0: a.y, x1: b.x, y1: b.y, dir: 1 })
+            } else {
+                edges.push(Edge { x0: b.x, y0: b.y, x1: a.x, y1: a.y, dir: -1 })
+            }
+            top = std.num.min(top, std.num.min(a.y, b.y))
+            bot = std.num.max(bot, std.num.max(a.y, b.y))
+        }
+    }
+    if edges.is_empty() || alpha <= 0.0 { return }
+    let y0 = std.num.max(top.floor().clamp(-1.0, 1.0e7).to_i64(), 0)
+    let y1 = std.num.min(bot.ceil().clamp(-1.0, 1.0e7).to_i64(), r.h)
+    if y1 <= y0 { return }
+    let cr = ((color >> 16) & 255).to_f64()
+    let cg = ((color >> 8) & 255).to_f64()
+    let cb = (color & 255).to_f64()
+    let cov: Vec<f64> = Vec.filled(r.w.to_u64() + 1, 0.0)
+    let order: Vec<u64> = []
+    for k in 0..edges.len() { order.push(k) }
+    order.sort_by_key { k => ((edges[k].y0 + 20000000.0) * 16.0).clamp(0.0, 1.0e15).to_u64() }
+    let active: Vec<u64> = []
+    let next: u64 = 0
+    for py in y0..y1 {
+        let lo = r.w
+        let hi: i64 = 0
+        for sub in 0..4 {
+            let sy = py.to_f64() + 0.125 + sub.to_f64() * 0.25
+            while next < order.len() && edges[order[next]].y0 <= sy {
+                active.push(order[next])
+                next += 1
+            }
+            let keep: Vec<u64> = []
+            let xs: Vec<(f64, i64)> = []
+            for k in active {
+                let e = edges[k]
+                if e.y1 <= sy { continue }
+                keep.push(k)
+                let x = e.x0 + (sy - e.y0) * (e.x1 - e.x0) / (e.y1 - e.y0)
+                xs.push((x, e.dir))
+            }
+            active = move keep
+            xs.sort_by_key { q => ((q.0 + 20000000.0) * 64.0).clamp(0.0, 1.0e15).to_u64() }
+            let wind: i64 = 0
+            for k in 0..xs.len() {
+                wind += xs[k].1
+                let inside = if evenodd { k % 2 == 0 } else { wind != 0 }
+                if !inside || k + 1 >= xs.len() { continue }
+                let a = xs[k].0.clamp(0.0, r.w.to_f64())
+                let b = xs[k + 1].0.clamp(0.0, r.w.to_f64())
+                if b <= a { continue }
+                let ia = a.floor().to_i64()
+                let ib = std.num.min(b.floor().to_i64(), r.w - 1)
+                lo = std.num.min(lo, ia)
+                hi = std.num.max(hi, ib + 1)
+                if ia == ib {
+                    cov[ia.to_u64()] += (b - a) * 0.25
+                } else {
+                    cov[ia.to_u64()] += (ia.to_f64() + 1.0 - a) * 0.25
+                    for q in ia + 1..ib { cov[q.to_u64()] += 0.25 }
+                    cov[ib.to_u64()] += (b - ib.to_f64()) * 0.25
+                }
+            }
+        }
+        for px in lo..std.num.max(hi, lo) {
+            let c = cov[px.to_u64()]
+            if c <= 0.0 { continue }
+            cov[px.to_u64()] = 0.0
+            let a = std.num.min(c, 1.0) * alpha
+            let at = ((py * r.w + px) * 4).to_u64()
+            let ia = 1.0 - a
+            r.acc[at] = cr * a + r.acc[at] * ia
+            r.acc[at + 1] = cg * a + r.acc[at + 1] * ia
+            r.acc[at + 2] = cb * a + r.acc[at + 2] * ia
+            r.acc[at + 3] = a + r.acc[at + 3] * ia
+        }
+    }
+}
+
+priv fn oriented(move pts: Vec<Pt>) -> Sub {
+    let area: f64 = 0.0
+    let n = pts.len()
+    for k in 0..n {
+        let a = pts[k]
+        let b = pts[(k + 1) % n]
+        area += a.x * b.y - b.x * a.y
+    }
+    let out = move pts
+    if area < 0.0 { out.reverse() }
+    Sub { pts: move out, closed: true }
+}
+
+/// Strokes polylines by filling one quad per segment plus round joins.
+pub fn Raster.stroke(mut r: Raster, subs: Vec<Sub>, color: u32, alpha: f64, width: f64) {
+    if width <= 0.0 { return }
+    let hw = std.num.max(width, 0.5) / 2.0
+    let quads: Vec<Sub> = []
+    for s in subs {
+        let n = s.pts.len()
+        if n < 2 { continue }
+        let segs = if s.closed { n } else { n - 1 }
+        for k in 0..segs {
+            let a = s.pts[k]
+            let b = s.pts[(k + 1) % n]
+            let dx = b.x - a.x
+            let dy = b.y - a.y
+            let len = (dx * dx + dy * dy).sqrt()
+            if len == 0.0 { continue }
+            let nx = -dy / len * hw
+            let ny = dx / len * hw
+            quads.push(oriented([Pt { x: a.x + nx, y: a.y + ny }, Pt { x: b.x + nx, y: b.y + ny }, Pt { x: b.x - nx, y: b.y - ny }, Pt { x: a.x - nx, y: a.y - ny }]))
+            if k + 1 < segs || s.closed {
+                let j: Vec<Pt> = []
+                for q in 0..8 {
+                    let t = q.to_f64() * PI / 4.0
+                    j.push(Pt { x: b.x + hw * t.cos(), y: b.y + hw * t.sin() })
+                }
+                quads.push(oriented(move j))
+            }
+            if quads.len() > 20000 { break }
+        }
+    }
+    r.fill(quads, color, alpha, false)
+}
+
+pub fn Raster.rgba(r: Raster) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity((r.w * r.h * 4).to_u64())
+    for k in 0..(r.w * r.h).to_u64() {
+        let at = k * 4
+        let a = r.acc[at + 3]
+        if a <= 0.0 {
+            out.push_bytes([0, 0, 0, 0])
+        } else {
+            out.push((r.acc[at] / a + 0.5).clamp(0.0, 255.0).to_u8())
+            out.push((r.acc[at + 1] / a + 0.5).clamp(0.0, 255.0).to_u8())
+            out.push((r.acc[at + 2] / a + 0.5).clamp(0.0, 255.0).to_u8())
+            out.push((a * 255.0 + 0.5).clamp(0.0, 255.0).to_u8())
+        }
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Paint {
+    fill: u32 = 0
+    fill_a: f64 = 1.0
+    stroke: u32 = 0
+    stroke_a: f64 = 0.0
+    sw: f64 = 1.0
+    fo: f64 = 1.0
+    so: f64 = 1.0
+    op: f64 = 1.0
+    evenodd: bool = false
+    color: u32 = 0
+}
+
+priv struct Scene {
+    ids: Map<str, u64>
+    sheet: sangre.css.Sheet
+    budget: u64 = 4000
+    vw: f64 = 0.0
+    vh: f64 = 0.0
+}
+
+priv fn num(d: sangre.html.Doc, id: u64, name: str, dflt: f64) -> f64 {
+    let v = d.attr_or(id, name)
+    if v.is_empty() { return dflt }
+    let n = Nums { s: v.trim() }
+    if n.more() { n.next() } else { dflt }
+}
+
+priv fn find_id(d: sangre.html.Doc, sc: Scene, href: str) -> u64 {
+    if !href.starts_with("#") { return 0 }
+    sc.ids.get(sangre.text.sub(href, 1, href.len())) ?? 0
+}
+
+priv fn paint_of(d: sangre.html.Doc, sc: Scene, v: str, cur: u32) -> Option<(u32, f64)> {
+    let t = v.trim()
+    let l = sangre.text.lower(t)
+    if l == "none" { return .Some((0, 0.0)) }
+    if l == "currentcolor" { return .Some((cur, 1.0)) }
+    if l.starts_with("url(") {
+        let e = sangre.text.find(t, ")") ?? t.len()
+        let g = find_id(d, sc, sangre.css.unquoted(t[4..e]))
+        if g == 0 { return .None }
+        let node = g
+        for _ in 0..4 {
+            for ch in d.nodes[node].children {
+                if d.nodes[ch].tag == "stop" {
+                    let c = d.attr_or(ch, "stop-color")
+                    for dc in sangre.css.parse_decls(d.attr_or(ch, "style")) {
+                        if dc.prop == "stop-color" { c = dc.value.clone() }
+                    }
+                    if c.is_empty() { return .Some((0, 1.0)) }
+                    return sangre.bg.rgba(c)
+                }
+            }
+            let href = d.attr(node, "href") ?? d.attr_or(node, "xlink:href")
+            node = find_id(d, sc, href)
+            if node == 0 { break }
+        }
+        return .None
+    }
+    sangre.bg.rgba(l)
+}
+
+priv fn prop(d: sangre.html.Doc, sc: Scene, mut p: Paint, name: str, v: str) {
+    match name {
+        "fill" => { if paint_of(d, sc, v, p.color) is .Some(c) { p.fill = c.0; p.fill_a = c.1 } },
+        "stroke" => { if paint_of(d, sc, v, p.color) is .Some(c) { p.stroke = c.0; p.stroke_a = c.1 } },
+        "stroke-width" => {
+            let n = Nums { s: v.trim() }
+            if n.more() { p.sw = n.next() }
+        },
+        "fill-opacity" => { p.fo = (sangre.text.parse_float(v) ?? 1.0).clamp(0.0, 1.0) },
+        "stroke-opacity" => { p.so = (sangre.text.parse_float(v) ?? 1.0).clamp(0.0, 1.0) },
+        "opacity" => { p.op *= (sangre.text.parse_float(v) ?? 1.0).clamp(0.0, 1.0) },
+        "fill-rule" => { p.evenodd = v.trim() == "evenodd" },
+        "color" => { if sangre.css.color(v) is .Some(c) { p.color = c } },
+        _ => {},
+    }
+}
+
+priv fn view_box(d: sangre.html.Doc, id: u64, w: f64, h: f64) -> Mat {
+    let vb = numbers(d.attr_or(id, "viewbox"))
+    if vb.len() != 4 || vb[2] <= 0.0 || vb[3] <= 0.0 { return Mat {} }
+    let par = d.attr_or(id, "preserveaspectratio")
+    let sx = w / vb[2]
+    let sy = h / vb[3]
+    if par.contains("none") { return scaling(sx, sy).mul(translate(-vb[0], -vb[1])) }
+    let s = if par.contains("slice") { std.num.max(sx, sy) } else { std.num.min(sx, sy) }
+    let ox = if par.contains("xMin") { 0.0 } else if par.contains("xMax") { w - vb[2] * s } else { (w - vb[2] * s) / 2.0 }
+    let oy = if par.contains("YMin") { 0.0 } else if par.contains("YMax") { h - vb[3] * s } else { (h - vb[3] * s) / 2.0 }
+    translate(ox, oy).mul(scaling(s, s)).mul(translate(-vb[0], -vb[1]))
+}
+
+priv fn rel(d: sangre.html.Doc, id: u64, name: str, base: f64) -> f64 {
+    let v = num(d, id, name, 0.0)
+    if d.attr_or(id, name).trim().ends_with("%") { v * base / 100.0 } else { v }
+}
+
+priv fn shape(d: sangre.html.Doc, id: u64, m: Mat, vw: f64, vh: f64) -> Vec<Sub> {
+    let tag = d.nodes[id].tag
+    if tag == "path" { return path(d.attr_or(id, "d"), m) }
+    let p = Pen { m }
+    match tag {
+        "rect" => {
+            let x = rel(d, id, "x", vw)
+            let y = rel(d, id, "y", vh)
+            let w = rel(d, id, "width", vw)
+            let h = rel(d, id, "height", vh)
+            if w > 0.0 && h > 0.0 {
+                let rx = num(d, id, "rx", -1.0)
+                let ry = num(d, id, "ry", -1.0)
+                if rx < 0.0 { rx = std.num.max(ry, 0.0) }
+                if ry < 0.0 { ry = rx }
+                rx = std.num.min(rx, w / 2.0)
+                ry = std.num.min(ry, h / 2.0)
+                if rx > 0.0 && ry > 0.0 {
+                    p.move_to(x + rx, y)
+                    p.line_to(x + w - rx, y)
+                    p.arc(rx, ry, 0.0, false, true, x + w, y + ry)
+                    p.line_to(x + w, y + h - ry)
+                    p.arc(rx, ry, 0.0, false, true, x + w - rx, y + h)
+                    p.line_to(x + rx, y + h)
+                    p.arc(rx, ry, 0.0, false, true, x, y + h - ry)
+                    p.line_to(x, y + ry)
+                    p.arc(rx, ry, 0.0, false, true, x + rx, y)
+                } else {
+                    p.move_to(x, y)
+                    p.line_to(x + w, y)
+                    p.line_to(x + w, y + h)
+                    p.line_to(x, y + h)
+                }
+                p.close()
+            }
+        },
+        "circle" => {
+            let r = num(d, id, "r", 0.0)
+            if r > 0.0 { p.ellipse(num(d, id, "cx", 0.0), num(d, id, "cy", 0.0), r, r) }
+        },
+        "ellipse" => {
+            let rx = num(d, id, "rx", 0.0)
+            let ry = num(d, id, "ry", 0.0)
+            if rx > 0.0 && ry > 0.0 { p.ellipse(num(d, id, "cx", 0.0), num(d, id, "cy", 0.0), rx, ry) }
+        },
+        "line" => {
+            p.move_to(num(d, id, "x1", 0.0), num(d, id, "y1", 0.0))
+            p.line_to(num(d, id, "x2", 0.0), num(d, id, "y2", 0.0))
+        },
+        "polyline" | "polygon" => {
+            let v = numbers(d.attr_or(id, "points"))
+            let k: u64 = 0
+            while k + 1 < v.len() {
+                if k == 0 { p.move_to(v[0], v[1]) } else { p.line_to(v[k], v[k + 1]) }
+                k += 2
+            }
+            if tag == "polygon" { p.close() }
+        },
+        _ => {},
+    }
+    move p.subs
+}
+
+priv fn draw(mut r: Raster, d: sangre.html.Doc, mut sc: Scene, styles: Vec<sangre.style.Style>, id: u64, parent: Paint, pm: Mat, depth: u64) {
+    if depth > 40 || sc.budget == 0 { return }
+    let nd = d.nodes[id]
+    if nd.kind != .Element { return }
+    let tag = nd.tag
+    // Masks are not rendered, so a masked group would show unmasked.
+    if d.has_attr(id, "mask") { return }
+    match tag {
+        "defs" | "symbol" | "clippath" | "mask" | "pattern" | "lineargradient" | "radialgradient" | "style" | "title" | "desc" | "metadata" | "filter" | "marker" | "text" | "foreignobject" | "script" => { return },
+        _ => {},
+    }
+    sc.budget -= 1
+    let p = parent
+    let hidden = false
+    for a in nd.attrs {
+        if a.name == "display" && a.value == "none" { hidden = true }
+        if a.name == "color" { prop(d, sc, mut p, a.name, a.value) }
+    }
+    if id < styles.len() && styles[id].display == .None { return }
+    if id < styles.len() { p.color = styles[id].color }
+    for a in nd.attrs { prop(d, sc, mut p, a.name, a.value) }
+    for rule in sc.sheet.rules {
+        if sangre.css.matches(d, id, rule.sel) {
+            for dc in rule.decls {
+                if dc.prop == "display" { hidden = dc.value == "none" }
+                prop(d, sc, mut p, dc.prop, dc.value)
+            }
+        }
+    }
+    for dc in sangre.css.parse_decls(d.attr_or(id, "style")) {
+        if dc.prop == "display" { hidden = dc.value == "none" }
+        prop(d, sc, mut p, dc.prop, dc.value)
+    }
+    if id < styles.len() {
+        let s = styles[id]
+        let ps = styles[nd.parent]
+        let fill_own = s.svg_fill_set != ps.svg_fill_set || s.svg_fill != ps.svg_fill || (depth == 0 && s.svg_fill_set != 0)
+        if fill_own {
+            match s.svg_fill_set {
+                1 => { p.fill = s.svg_fill; p.fill_a = 1.0 },
+                2 => { p.fill_a = 0.0 },
+                3 => { p.fill = s.color; p.fill_a = 1.0 },
+                _ => {},
+            }
+        }
+        let stroke_own = s.svg_stroke_set != ps.svg_stroke_set || s.svg_stroke != ps.svg_stroke || (depth == 0 && s.svg_stroke_set != 0)
+        if stroke_own {
+            match s.svg_stroke_set {
+                1 => { p.stroke = s.svg_stroke; p.stroke_a = 1.0 },
+                2 => { p.stroke_a = 0.0 },
+                3 => { p.stroke = s.color; p.stroke_a = 1.0 },
+                _ => {},
+            }
+        }
+    }
+    if hidden || p.op <= 0.0 { return }
+    let m = pm
+    let tr = d.attr_or(id, "transform")
+    if !tr.is_empty() { m = m.mul(parse_transform(tr)) }
+    match tag {
+        "g" | "a" | "switch" => {
+            for ch in nd.children { draw(mut r, d, mut sc, styles, ch, p, m, depth + 1) }
+        },
+        "svg" => {
+            if depth > 0 {
+                let x = num(d, id, "x", 0.0)
+                let y = num(d, id, "y", 0.0)
+                let w = num(d, id, "width", 0.0)
+                let h = num(d, id, "height", 0.0)
+                m = m.mul(translate(x, y))
+                if w > 0.0 && h > 0.0 { m = m.mul(view_box(d, id, w, h)) }
+            }
+            for ch in nd.children { draw(mut r, d, mut sc, styles, ch, p, m, depth + 1) }
+        },
+        "use" => {
+            let href = d.attr(id, "href") ?? d.attr_or(id, "xlink:href")
+            let t = find_id(d, sc, href)
+            if t == 0 || t == id { return }
+            m = m.mul(translate(num(d, id, "x", 0.0), num(d, id, "y", 0.0)))
+            if d.nodes[t].tag == "symbol" {
+                let vb = numbers(d.attr_or(t, "viewbox"))
+                let w = num(d, id, "width", 0.0)
+                let h = num(d, id, "height", 0.0)
+                if vb.len() == 4 && w > 0.0 && h > 0.0 { m = m.mul(view_box(d, t, w, h)) }
+                let q = p
+                for a in d.nodes[t].attrs { prop(d, sc, mut q, a.name, a.value) }
+                for ch in d.nodes[t].children { draw(mut r, d, mut sc, styles, ch, q, m, depth + 1) }
+            } else {
+                draw(mut r, d, mut sc, styles, t, p, m, depth + 1)
+            }
+        },
+        _ => {
+            let subs = shape(d, id, m, sc.vw, sc.vh)
+            if subs.is_empty() { return }
+            if p.fill_a > 0.0 && tag != "line" { r.fill(subs, p.fill, p.fill_a * p.fo * p.op, p.evenodd) }
+            if p.stroke_a > 0.0 { r.stroke(subs, p.stroke, p.stroke_a * p.so * p.op, p.sw * m.scale()) }
+        },
+    }
+}
+
+priv fn unit_scale(v: str) -> f64 {
+    let t = sangre.text.lower(v.trim())
+    if t.ends_with("em") { return 16.0 }
+    if t.ends_with("pt") { return 1.333 }
+    if t.ends_with("pc") { return 16.0 }
+    if t.ends_with("in") { return 96.0 }
+    if t.ends_with("cm") { return 37.8 }
+    if t.ends_with("mm") { return 3.78 }
+    1.0
+}
+
+/// Intrinsic size of an <svg> element.
+pub fn intrinsic(d: sangre.html.Doc, id: u64) -> (i64, i64) {
+    let wa = d.attr_or(id, "width")
+    let ha = d.attr_or(id, "height")
+    let w = if wa.is_empty() || wa.ends_with("%") { 0.0 } else { num(d, id, "width", 0.0) }
+    let h = if ha.is_empty() || ha.ends_with("%") { 0.0 } else { num(d, id, "height", 0.0) }
+    w *= unit_scale(wa)
+    h *= unit_scale(ha)
+    let vb = numbers(d.attr_or(id, "viewbox"))
+    if vb.len() == 4 && vb[2] > 0.0 && vb[3] > 0.0 {
+        if w <= 0.0 && h <= 0.0 {
+            w = 300.0
+            h = 300.0 * vb[3] / vb[2]
+        } else if w <= 0.0 {
+            w = h * vb[2] / vb[3]
+        } else if h <= 0.0 {
+            h = w * vb[3] / vb[2]
+        }
+    }
+    if w <= 0.0 { w = 300.0 }
+    if h <= 0.0 { h = 150.0 }
+    (std.num.clamp(sangre.css.pxi(w), 1, 100000), std.num.clamp(sangre.css.pxi(h), 1, 100000))
+}
+
+pub fn id_map(d: sangre.html.Doc) -> Map<str, u64> {
+    let ids: Map<str, u64> = Map.new()
+    let wanted: Map<str, bool> = Map.new()
+    for k in 1..d.nodes.len() {
+        for a in d.nodes[k].attrs {
+            if (a.name == "href" || a.name == "xlink:href") && a.value.starts_with("#") {
+                wanted.insert(sangre.text.sub(a.value, 1, a.value.len()), true)
+            } else if (a.name == "fill" || a.name == "stroke" || a.name == "style") && a.value.contains("url(") {
+                if sangre.text.find(a.value, "url(") is .Some(o) {
+                    let e = sangre.text.find_from(a.value, ")", o) ?? a.value.len()
+                    let t = sangre.css.unquoted(a.value[o + 4..e])
+                    if t.starts_with("#") { wanted.insert(sangre.text.sub(t, 1, t.len()), true) }
+                }
+            }
+        }
+    }
+    if wanted.len() == 0 { return ids }
+    for k in 1..d.nodes.len() {
+        for a in d.nodes[k].attrs {
+            if a.name == "id" && !a.value.is_empty() && wanted.contains_str(a.value) { ids.insert(a.value.clone(), k) }
+        }
+    }
+    ids
+}
+
+/// Rasterizes an <svg> element of a document into a w x h RGBA buffer.
+pub fn render(d: sangre.html.Doc, id: u64, w: i64, h: i64, styles: Vec<sangre.style.Style>, ids: Map<str, u64>) -> Vec<u8> {
+    let sheet = sangre.css.Sheet {}
+    if styles.is_empty() {
+        for s in d.find_all("style") { sheet.add(d.text_of(s)) }
+    }
+    let sc = Scene { ids: ids.clone(), sheet: move sheet }
+    let vb0 = numbers(d.attr_or(id, "viewbox"))
+    let (iw0, ih0) = intrinsic(d, id)
+    sc.vw = if vb0.len() == 4 { vb0[2] } else { iw0.to_f64() }
+    sc.vh = if vb0.len() == 4 { vb0[3] } else { ih0.to_f64() }
+    let r = Raster.new(w, h)
+    let m = view_box(d, id, w.to_f64(), h.to_f64())
+    if vb0.len() != 4 {
+        if d.attr_or(id, "width").is_empty() || d.attr_or(id, "width").ends_with("%") {
+            sc.vw = w.to_f64()
+            sc.vh = h.to_f64()
+        } else {
+            m = scaling(w.to_f64() / iw0.to_f64(), h.to_f64() / ih0.to_f64())
+        }
+    }
+    let p = Paint {}
+    if id < styles.len() { p.color = styles[id].color }
+    draw(mut r, d, mut sc, styles, id, p, m, 0)
+    r.rgba()
+}
+
+pub fn looks_like(bytes: [u8]) -> bool {
+    let n = std.num.min(bytes.len(), 1024)
+    let i: u64 = 0
+    while i + 4 <= n {
+        if bytes[i] == '<' && bytes[i + 1] == 's' && bytes[i + 2] == 'v' && bytes[i + 3] == 'g' { return true }
+        i += 1
+    }
+    false
+}

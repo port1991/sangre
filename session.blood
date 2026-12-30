@@ -14,12 +14,50 @@ pub fn Session.new(id: str, limits: sangre.net.Limits) -> Session { Session { id
 
 pub fn Session.is_empty(s: Session) -> bool { s.history.is_empty() }
 
-pub fn load(url: str, method: str, body: str, lim: sangre.net.Limits, styles: bool) -> sangre.doc.Document needs { http.Client, http.HostLookup, std.sys.Clock } fails { sangre.net.Error } {
+pub fn load(url: str, method: str, body: str, lim: sangre.net.Limits, styles: bool) -> sangre.doc.Document needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } fails { sangre.net.Error } {
     let jar = sangre.cookie.Jar {}
     load_with(url, method, body, lim, styles, mut jar, "")?
 }
 
-pub fn load_with(url: str, method: str, body: str, lim: sangre.net.Limits, styles: bool, mut jar: sangre.cookie.Jar, from: str) -> sangre.doc.Document needs { http.Client, http.HostLookup, std.sys.Clock } fails { sangre.net.Error } {
+pub const MAX_REFRESH: u64 = 5
+
+/// Target of a Refresh value such as "0; url=/next". Empty when it should not be followed.
+pub fn refresh_target(base: str, v: str) -> str {
+    let t = v.trim()
+    let k: u64 = 0
+    while k < t.len() && (sangre.text.is_digit(t.byte(k)) || t.byte(k) == '.') { k += 1 }
+    if k == 0 { return "" }
+    let delay = sangre.text.parse_float(t[0..k]) ?? 0.0
+    if delay > 10.0 { return "" }
+    while k < t.len() && (t.byte(k) == ';' || t.byte(k) == ',' || sangre.text.is_space(t.byte(k))) { k += 1 }
+    let rest = t[k..t.len()].trim()
+    if sangre.text.lower(rest).starts_with("url") {
+        let after = rest[3..rest.len()].trim()
+        if after.starts_with("=") { rest = after[1..after.len()].trim() }
+    }
+    if rest.len() > 0 && (rest.byte(0) == '"' || rest.byte(0) == '\'') {
+        let q = rest.byte(0)
+        let e: u64 = 1
+        while e < rest.len() && rest.byte(e) != q { e += 1 }
+        rest = sangre.text.sub(rest, 1, e)
+    }
+    if rest.is_empty() { return "" }
+    let u = sangre.url.without_frag(sangre.url.resolve(base, rest))
+    if !sangre.url.is_web(u) || u == sangre.url.without_frag(base) { return "" }
+    u
+}
+
+pub fn meta_refresh(doc: sangre.doc.Document) -> str {
+    for m in doc.dom.find_all("meta") {
+        if sangre.text.lower(doc.dom.attr_or(m, "http-equiv")) != "refresh" { continue }
+        if doc.dom.ancestor(m, "noscript").is_some() { continue }
+        let u = refresh_target(doc.base, doc.dom.attr_or(m, "content"))
+        if !u.is_empty() { return u }
+    }
+    ""
+}
+
+pub fn load_with(url: str, method: str, body: str, lim: sangre.net.Limits, styles: bool, mut jar: sangre.cookie.Jar, from: str) -> sangre.doc.Document needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } fails { sangre.net.Error } {
     let nav = sangre.net.Opts { from: sangre.text.own(from) }
     let r = if method == "GET" && url.starts_with(sangre.url.SEARCH_PREFIX) {
         let q = sangre.url.query_param(url, "q") ?? ""
@@ -35,39 +73,100 @@ pub fn load_with(url: str, method: str, body: str, lim: sangre.net.Limits, style
         fail .Failed { why: "unsupported content type: ${r.ctype}" }
     }
     let doc = if htmlish { sangre.doc.from_html(r.url, r.status, r.body.clone()) } else { sangre.doc.from_text(r.url, r.status, r.body) }
-    if styles && htmlish {
-        let links = doc.stylesheet_links()
-        let n: u64 = 0
-        let total: u64 = 0
-        let sl = sangre.net.Limits { timeout_ms: 5000, max_bytes: 1048576, ..lim }
-        let sub = sangre.net.Opts { from: doc.url.clone(), navigation: false }
-        for l in links {
-            if n >= 24 || total > 2 * 1024 * 1024 { break }
-            n += 1
-            let got = try sangre.net.fetch_with(l, "GET", "", sl, mut jar, sub)
-            if got is .Ok(c) {
-                if c.status == 200 {
-                    for imp in sangre.css.imports(c.body) {
-                        let iu = sangre.url.resolve(c.url, imp)
-                        if !sangre.url.is_web(iu) || n >= 28 { continue }
-                        n += 1
-                        let g2 = try sangre.net.fetch_with(iu, "GET", "", sl, mut jar, sub)
-                        if g2 is .Ok(c2) {
-                            if c2.status == 200 {
-                                total += c2.body.len()
-                                doc.css.push(c2.body.clone())
-                                doc.css_urls.push(c2.url.clone())
-                            }
-                        }
-                    }
-                    total += c.body.len()
-                    doc.css.push(c.body.clone())
-                    doc.css_urls.push(c.url.clone())
-                }
-            }
+    if htmlish && !url.starts_with(sangre.url.SEARCH_PREFIX) {
+        let seen: Vec<str> = [sangre.url.without_frag(doc.url)]
+        let header = r.refresh.clone()
+        let hops: u64 = 0
+        while hops < MAX_REFRESH {
+            let next = if header.is_empty() { "" } else { refresh_target(doc.url, header) }
+            if next.is_empty() { next = meta_refresh(doc) }
+            if next.is_empty() || seen.contains(next) { break }
+            seen.push(next.clone())
+            hops += 1
+            let o = sangre.net.Opts { from: doc.url.clone() }
+            let got = try sangre.net.fetch_with(next, "GET", "", lim, mut jar, o)
+            let .Ok(g) = move got else { break }
+            let gc = sangre.text.lower(g.ctype)
+            if !(gc.is_empty() || gc.contains("html") || gc.contains("xml")) { break }
+            header = g.refresh.clone()
+            doc = sangre.doc.from_html(g.url, g.status, g.body.clone())
         }
     }
+    if styles && htmlish {
+        let links = doc.stylesheet_links()
+        let budget = Budget {}
+        let sl = sangre.net.Limits { timeout_ms: 8000, max_bytes: 4194304, ..lim }
+        let sub = sangre.net.Opts { from: doc.url.clone(), navigation: false }
+        let first: Vec<str> = []
+        let inline: u64 = 0
+        for s in doc.dom.find_all("style") {
+            for imp in sangre.css.imports(doc.dom.text_of(s)) {
+                first.push(sangre.url.resolve(doc.base, imp))
+                inline += 1
+            }
+        }
+        for l in links { first.push(l.clone()) }
+        prefetch(first, sl, mut jar, sub, mut budget)
+        for k in 0..first.len() { load_sheet(mut doc, first[k], sl, mut jar, sub, mut budget, if k < inline { 1 } else { 0 }) }
+    }
     doc
+}
+
+priv struct Budget {
+    n: u64 = 0
+    total: u64 = 0
+    seen: Vec<str> = []
+    pre_urls: Vec<str> = []
+    pre: Vec<sangre.net.Fetched> = []
+}
+
+/// Downloads sibling stylesheets together before they are applied in order.
+priv fn prefetch(urls: Vec<str>, sl: sangre.net.Limits, mut jar: sangre.cookie.Jar, sub: sangre.net.Opts, mut b: Budget) needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
+    let want: Vec<str> = []
+    for u in urls {
+        if b.n + want.len() >= 64 { break }
+        if !sangre.url.is_web(u) || b.seen.contains(u) || want.contains(u) || b.pre_urls.contains(u) { continue }
+        want.push(u.clone())
+    }
+    if want.len() < 2 { return }
+    let got = sangre.net.fetch_many(want, sl, mut jar, sub)
+    for u in want { b.pre_urls.push(u.clone()) }
+    for f in move got { b.pre.push(move f) }
+}
+
+priv fn load_sheet(mut doc: sangre.doc.Document, url: str, sl: sangre.net.Limits, mut jar: sangre.cookie.Jar, sub: sangre.net.Opts, mut b: Budget, depth: u64) needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
+    if !sangre.url.is_web(url) || b.n >= 64 || b.total > 8 * 1024 * 1024 || b.seen.contains(sangre.text.own(url)) { return }
+    b.n += 1
+    b.seen.push(sangre.text.own(url))
+    let body = ""
+    let at = ""
+    let hit = false
+    for k in 0..b.pre_urls.len() {
+        if b.pre_urls[k] == url {
+            hit = true
+            if b.pre[k].status != 200 { return }
+            body = b.pre[k].body.clone()
+            at = b.pre[k].url.clone()
+            b.pre[k].body = ""
+            break
+        }
+    }
+    if !hit {
+        let got = try sangre.net.fetch_with(url, "GET", "", sl, mut jar, sub)
+        let .Ok(c) = move got else { return }
+        if c.status != 200 { return }
+        body = c.body.clone()
+        at = c.url.clone()
+    }
+    if depth < 4 {
+        let kids: Vec<str> = []
+        for imp in sangre.css.imports(body) { kids.push(sangre.url.resolve(at, imp)) }
+        if kids.len() > 1 { prefetch(kids, sl, mut jar, sub, mut b) }
+        for k in kids { load_sheet(mut doc, k, sl, mut jar, sub, mut b, depth + 1) }
+    }
+    b.total += body.len()
+    doc.css.push(move body)
+    doc.css_urls.push(move at)
 }
 
 pub fn Session.push(mut s: Session, move doc: sangre.doc.Document) {
@@ -77,13 +176,13 @@ pub fn Session.push(mut s: Session, move doc: sangre.doc.Document) {
     s.at = s.history.len() - 1
 }
 
-pub fn Session.open(mut s: Session, url: str) needs { http.Client, http.HostLookup, std.sys.Clock } fails { sangre.net.Error } {
+pub fn Session.open(mut s: Session, url: str) needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } fails { sangre.net.Error } {
     let from = if s.history.is_empty() { "" } else { s.history[s.at].url.clone() }
     let doc = load_with(url, "GET", "", s.limits, false, mut s.jar, from)?
     s.push(move doc)
 }
 
-pub fn Session.submit(mut s: Session, form: u64) needs { http.Client, http.HostLookup, std.sys.Clock } fails { sangre.net.Error } {
+pub fn Session.submit(mut s: Session, form: u64) needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } fails { sangre.net.Error } {
     if s.history.is_empty() { fail .Refused { why: "no page is open" } }
     let .Some(sub) = s.history[s.at].submission(form) else { fail .Refused { why: "no form with index $form" } }
     let from = s.history[s.at].url.clone()
@@ -120,9 +219,10 @@ pub fn wanted_images(doc: sangre.doc.Document, page: sangre.layout.Page, top: i6
     let want: Vec<u64> = []
     let seen: Vec<bool> = Vec.filled(doc.images.entries.len(), false)
     for it in page.items {
-        if it.op == .Image && it.img > 0 && it.img <= doc.images.entries.len() {
+        if (it.op == .Image || it.op == .Back) && it.img > 0 && it.img <= doc.images.entries.len() {
             let k = it.img - 1
             seen[k] = true
+            if it.x >= page.width || it.x + it.w <= 0 { continue }
             if doc.images.entries[k].state == .Pending && it.y < bottom && it.y + it.h >= top && !want.contains(k) { want.push(k) }
         }
     }
@@ -134,42 +234,61 @@ pub fn wanted_images(doc: sangre.doc.Document, page: sangre.layout.Page, top: i6
         if doc.images.find(u) is .Some(k) {
             if seen[k] || doc.images.entries[k].state != .Pending { continue }
             seen[k] = true
-            let y = near_y(page, doc.dom, id)
-            if y >= 0 && y < bottom && y >= top - 400 { want.push(k) }
+            let (x, y) = near_pos(page, doc.dom, id)
+            if x < page.width && y >= 0 && y < bottom && y >= top - 400 { want.push(k) }
         }
     }
     want
 }
 
-pub fn fetch_images(mut doc: sangre.doc.Document, want: Vec<u64>, max: u64, lim: sangre.net.Limits, mut jar: sangre.cookie.Jar) -> u64 needs { http.Client, http.HostLookup, std.sys.Clock } {
+pub fn fetch_images(mut doc: sangre.doc.Document, want: Vec<u64>, max: u64, lim: sangre.net.Limits, mut jar: sangre.cookie.Jar) -> u64 needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
     let il = sangre.net.Limits { timeout_ms: std.num.min(lim.timeout_ms, 6000), max_bytes: std.num.min(lim.max_bytes, 3145728), ..lim }
-    let n: u64 = 0
     let done: u64 = 0
+    let ks: Vec<u64> = []
+    let urls: Vec<str> = []
+    let n: u64 = 0
     for k in want {
         if n >= max || doc.images.used >= doc.images.cap { break }
         n += 1
         let u = doc.images.entries[k].url.clone()
-        let from = doc.url.clone()
-        match resource(from, u, il, mut jar) {
-            .Some(b) => { if doc.images.put(k, b) { done += 1 } },
-            .None => { doc.images.entries[k].state = .Failed },
+        if u.starts_with("data:") {
+            match sangre.img.data_url(u) {
+                .Some(b) => { if doc.images.put(k, b) { done += 1 } },
+                .None => { doc.images.entries[k].state = .Failed },
+            }
+            continue
+        }
+        ks.push(k)
+        urls.push(move u)
+    }
+    let o = sangre.net.Opts { from: doc.url.clone(), navigation: false, binary: true }
+    let got = sangre.net.fetch_many(urls, il, mut jar, o)
+    for i in 0..ks.len() {
+        let k = ks[i]
+        if doc.images.used >= doc.images.cap { break }
+        if got[i].status == 200 {
+            if doc.images.put(k, got[i].bytes) { done += 1 }
+        } else {
+            doc.images.entries[k].state = .Failed
         }
     }
     done
 }
 
-/// Approximate y of a node that may have no box of its own. -1 when hidden.
-priv fn near_y(page: sangre.layout.Page, d: sangre.html.Doc, id: u64) -> i64 {
+/// Approximate position of a node that may have no box of its own.
+priv fn near_pos(page: sangre.layout.Page, d: sangre.html.Doc, id: u64) -> (i64, i64) {
     let best: i64 = 0
+    let bx: i64 = 0
     let best_node: u64 = 0
     for it in page.items {
-        if it.node == id { return it.y }
+        if it.node == id { return (it.x, it.y) }
         if it.node != 0 && it.node < id && it.node >= best_node && it.node < d.nodes.len() {
             best_node = it.node
             best = it.y
+            bx = it.x
         }
     }
-    best
+    (bx, best)
 }
 
 priv fn count_of(s: str, needle: str) -> u64 {
@@ -211,10 +330,11 @@ pub fn load_fonts(doc: sangre.doc.Document, mut fonts: sangre.font.Fonts, lim: s
 }
 
 /// Lays out a page with its web fonts and the images in the first viewport.
-pub fn render_full(mut doc: sangre.doc.Document, mut fonts: sangre.font.Fonts, width: i64, height: i64, lim: sangre.net.Limits, mut jar: sangre.cookie.Jar) -> sangre.layout.Page needs { http.Client, http.HostLookup, std.sys.Clock } {
+pub fn render_full(mut doc: sangre.doc.Document, mut fonts: sangre.font.Fonts, width: i64, height: i64, lim: sangre.net.Limits, mut jar: sangre.cookie.Jar) -> sangre.layout.Page needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } {
     let _ = load_fonts(doc, mut fonts, lim, mut jar)
     doc.collect_images()
     let p = doc.render(fonts, width)
+    doc.add_backgrounds(mut p, 0, height)
     let want = wanted_images(doc, p, 0, height, 24)
     if want.is_empty() { return p }
     let _ = fetch_images(mut doc, want, 24, lim, mut jar)

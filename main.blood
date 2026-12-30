@@ -1,7 +1,7 @@
 namespace sangre
 
 pub const USAGE: str = """
-Sangre 0.2 - a lightweight web browser built with Blood, by zatoshi.dev
+Sangre 0.3 - a lightweight web browser built with Blood, by zatoshi.dev
 
 usage:
   sangre [URL]                     open the browser window
@@ -121,7 +121,7 @@ pub fn parse_args(args: Vec<str>) -> Opts {
 
 priv fn out(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(s) ?? () }
 
-priv fn one_shot(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+priv fn one_shot(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
     if o.rest.is_empty() {
         std.sys.Stdio.eprintln("sangre ${o.cmd}: missing argument")
         return 2
@@ -149,7 +149,7 @@ priv fn one_shot(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.Cl
     }
 }
 
-priv fn screenshot(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+priv fn screenshot(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
     if o.rest.len() < 2 {
         std.sys.Stdio.eprintln("usage: sangre screenshot URL OUT.png")
         return 2
@@ -173,7 +173,7 @@ priv fn screenshot(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.
 
 priv fn ms(t0: u64, t1: u64) -> u64 { (t1 - t0) / 1000000 }
 
-priv fn layout_cmd(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio } {
+priv fn layout_cmd(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     if o.rest.is_empty() {
         std.sys.Stdio.eprintln("usage: sangre layout URL")
         return 2
@@ -231,7 +231,7 @@ pub fn parse_line(line: str) -> (str, sangre.agent.Args) {
     (cmd, a)
 }
 
-priv fn agent_repl(limits: sangre.net.Limits, profile: str) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+priv fn agent_repl(limits: sangre.net.Limits, profile: str) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
     let b = sangre.agent.bridge(limits, profile)
     let r = std.io.StdinLineReader.new(std.io.Options.bounded(65536))
     loop {
@@ -274,7 +274,7 @@ priv fn bench_cmd(o: Opts) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Proc
     0
 }
 
-priv fn bench_worker(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+priv fn bench_worker(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
     if o.rest.len() != 1 { return 2 }
     let s = sangre.bench.measure(o.rest[0], o.mode, o.width, o.height, o.limits, o.media)
     out("${std.json.encode(s)}\n")
@@ -282,7 +282,7 @@ priv fn bench_worker(o: Opts) -> u8 needs { http.Client, http.HostLookup, std.sy
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let o = parse_args(std.os.args())
         if !o.err.is_empty() {
             std.sys.Stdio.eprintln("sangre: ${o.err}")
@@ -293,7 +293,7 @@ pub fn main() -> u8 {
             return 0
         }
         if o.version {
-            out("sangre 0.2.0\n")
+            out("sangre 0.3.0\n")
             return 0
         }
         match o.cmd {
