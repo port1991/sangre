@@ -207,7 +207,7 @@ test "default actions respect preventDefault" {
     }
 }
 
-test "aborted events, tasks and microtasks use up the page budget" {
+test "aborted events, tasks and microtasks count toward the page budget" {
     provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [] }) } {
         let p = sangre.js.Page.new(sangre.doc.from_html("$HOST/", 200, "<button id=b onclick='try { while(true){} } catch(e) {}'>b</button>"), on(), 800, 600)
         p.realm.set_limits(sangre_js.binding.Limits { steps_per_task: 20000 })
@@ -216,20 +216,163 @@ test "aborted events, tasks and microtasks use up the page budget" {
         let b = by_id(p.host.tree.doc.dom, "b")
         let _ = p.click(b, 0, 0)
         assert p.aborted == 1
-        assert p.spent == sangre.js.STEPS
+        assert p.spent == 20001
         p.task(.Script { source: "while(true){}", origin: "task" }, "task")
         assert p.aborted == 2
+        assert p.spent == 40002
         let _ = p.eval("queueMicrotask(function(){ while(true){} })", "t")
         assert p.aborted == 3
+        assert p.spent > 60003 && p.spent < 60100
+        let before = p.spent
         let _ = p.eval("var ok = 1", "t")
         assert p.aborted == 3
-        for _ in 0..3 { let _ = p.eval("while(true){}", "t") }
-        assert p.aborted == 6
-        assert p.spent == sangre.js.LOAD_STEPS
+        assert p.spent > before && p.spent < before + 100
+        p.spent = sangre.js.LOAD_STEPS - 1
+        let _ = p.eval("ok = 3", "t")
+        assert p.spent >= sangre.js.LOAD_STEPS
         let n = p.scripts
         let _ = p.eval("var s=document.createElement('script'); s.textContent='ok=2'; document.body.appendChild(s)", "t")
         p.inserted()
         assert p.scripts == n
         assert p.console_text().contains("skipped inserted scripts")
+    }
+}
+
+test "page budget sums the exact steps of every engine entry" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [] }) } {
+        let html = "<button id=b onclick='var z=0; for(var i=0;i<20;i++){z+=i}; queueMicrotask(function(){ z+=1 })'>b</button>"
+        let p = sangre.js.Page.new(sangre.doc.from_html("$HOST/", 200, html.clone()), on(), 800, 600)
+        let q = sangre.js.Page.new(sangre.doc.from_html("$HOST/", 200, html), on(), 800, 600)
+        p.load()
+        q.load()
+        assert p.spent == 0 && q.spent == 0
+        let loop_src = "var total=0; for(var k=0;k<100;k++){ total+=k } queueMicrotask(function(){ for(var j=0;j<30;j++){ total+=j } })"
+        let _ = p.eval(loop_src, "t")
+        let _ = q.realm.eval(mut q.host, loop_src, "t")
+        let evaluated = q.realm.steps_used()
+        let _ = q.realm.run_microtasks(mut q.host)
+        let micros = q.realm.steps_used()
+        assert evaluated >= 100 && micros >= 30
+        assert p.spent == evaluated + micros
+        let expected = p.spent
+
+        let task_src = "total += 1; queueMicrotask(function(){ total += 2 })"
+        p.task(.Script { source: task_src.clone(), origin: "task" }, "task")
+        q.realm.queue_task(sangre_js.binding.Task.Script { source: task_src.clone(), origin: "task" })?
+        let _ = q.realm.run_task(mut q.host)
+        let tasked = q.realm.steps_used()
+        assert tasked > 0
+        expected += tasked
+        assert p.spent == expected
+
+        let b = by_id(p.host.tree.doc.dom, "b")
+        let fired = p.fire(b, sangre_js.binding.Event { kind: "click" })
+        assert !fired
+        let _ = q.realm.dispatch_event(mut q.host, q.host.tree.id(b), sangre_js.binding.Event { kind: "click" })
+        let dispatched = q.realm.steps_used()
+        let _ = q.realm.run_microtasks(mut q.host)
+        let after_dispatch = q.realm.steps_used()
+        assert dispatched >= 20 && after_dispatch > 0
+        expected += dispatched + after_dispatch
+        assert p.spent == expected
+
+        p.settle()
+        assert p.spent == expected
+        assert p.aborted == 0
+
+        let _ = p.click(b, 0, 0)
+        assert p.spent == dispatched + after_dispatch
+    }
+}
+
+test "successful scripts stop further scripts at the 60 million step budget" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [] }) } {
+        let p = run_page("<p id=x>before</p>")
+        assert p.aborted == 0
+        let work = "for(var k=0;k<2000;k++){}"
+        let _ = p.eval(work, "t")
+        let one = p.spent
+        assert one >= 2000
+        p.spent = sangre.js.LOAD_STEPS - one * 2
+        let _ = p.eval(work, "t")
+        assert p.spent == sangre.js.LOAD_STEPS - one
+        let _ = p.eval("var s=document.createElement('script'); s.textContent='document.getElementById(\"x\").textContent=\"ran\"; for(var k=0;k<2000;k++){}'; document.body.appendChild(s)", "t")
+        p.inserted()
+        assert text_in(p, "x") == "ran"
+        assert p.aborted == 0
+        assert p.spent >= sangre.js.LOAD_STEPS
+        let n = p.scripts
+        let _ = p.eval("var t=document.createElement('script'); t.textContent='document.getElementById(\"x\").textContent=\"bad\"'; document.body.appendChild(t)", "t")
+        p.inserted()
+        assert p.scripts == n
+        assert text_in(p, "x") == "ran"
+        assert p.console_text().contains("skipped inserted scripts")
+    }
+}
+
+priv fn live_nodes(p: sangre.js.Page) -> u64 {
+    let n: u64 = 0
+    for s in p.host.tree.slots { if s.alive { n += 1 } }
+    n
+}
+
+priv fn handle(p: sangre.js.Page, id: str) -> sangre_js.binding.NodeId {
+    for i in 1..p.host.tree.slots.len() {
+        if p.host.tree.slots[i].alive && p.host.tree.doc.dom.attr_or(i, "id") == id { return p.host.tree.id(i) }
+    }
+    p.host.tree.id(0)
+}
+
+test "collected detached nodes keep memory and node count bounded" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [] }) } {
+        let p = run_page("<body><button id=b>go</button><script>var make=function(){ for(var i=0;i<200;i++){ var root=document.createElement('div'); var child=document.createElement('span'); child.textContent='dropped node '+i; root.appendChild(child); document.body.appendChild(root); root.remove(); document.createElement('p'); } }; document.getElementById('b').addEventListener('click', make); make();</script></body>")
+        assert p.host.log.is_empty()
+        let nodes = live_nodes(p)
+        let slots = p.host.tree.slots.len()
+        let heap = p.realm.heap_stats()
+        assert p.host.tree.loose.is_empty()
+        let b = by_id(p.host.tree.doc.dom, "b")
+        for _ in 0..8 {
+            let collections = p.realm.heap_stats().collections
+            let _ = p.click(b, 0, 0)
+            p.settle()
+            assert p.realm.heap_stats().collections > collections
+            assert live_nodes(p) == nodes
+            assert p.host.tree.slots.len() <= slots
+            assert p.host.tree.loose.is_empty()
+            let now = p.realm.heap_stats()
+            assert now.used_bytes <= heap.used_bytes + 65536
+            assert now.wrappers <= heap.wrappers
+        }
+        assert p.host.log.is_empty()
+        assert p.aborted == 0
+    }
+}
+
+test "a retained child keeps its detached subtree alive after collection" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [] }) } {
+        let p = run_page("<body><div id=root><section id=keep><b id=other>kept</b></section><p id=sibling>sibling</p></div><div id=drop><i id=dropchild>drop</i></div></body>")
+        let root = handle(p, "root")
+        let keep = handle(p, "keep")
+        let other = handle(p, "other")
+        let sibling = handle(p, "sibling")
+        let drop = handle(p, "drop")
+        let dropchild = handle(p, "dropchild")
+        let _ = p.eval("(function(){ var root=document.getElementById('root'); window.keep=document.getElementById('keep'); document.getElementById('sibling'); root.remove(); document.getElementById('dropchild'); document.getElementById('drop').remove(); })()", "t")
+        assert p.host.log.is_empty()
+        let collections = p.realm.heap_stats().collections
+        p.settle()
+        assert p.realm.heap_stats().collections > collections
+        assert p.host.tree.alive(root) && p.host.tree.alive(keep) && p.host.tree.alive(other) && p.host.tree.alive(sibling)
+        assert !p.host.tree.alive(drop) && !p.host.tree.alive(dropchild)
+        let wrappers = p.realm.wrapper_nodes()
+        assert wrappers.contains(keep)
+        assert !wrappers.contains(root) && !wrappers.contains(sibling)
+        let c = p.eval("keep.parentNode.firstChild === keep && keep.parentNode.lastChild.textContent === 'sibling'", "t")
+        assert c is .Value { v: .Bool { v } } && v
+        let _ = p.eval("window.keep=null", "t")
+        p.settle()
+        assert !p.host.tree.alive(root) && !p.host.tree.alive(keep) && !p.host.tree.alive(other) && !p.host.tree.alive(sibling)
+        assert !p.realm.wrapper_nodes().contains(keep)
     }
 }

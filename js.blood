@@ -2,7 +2,7 @@ namespace sangre.js
 
 /// Steps one script, event or task may run before it is aborted.
 pub const STEPS: u64 = 10000000
-/// Steps charged to a page load by aborted scripts, events, tasks and microtasks.
+/// Steps all of a page's scripts, events, tasks and microtasks may run while it loads.
 pub const LOAD_STEPS: u64 = 60000000
 pub const MAX_SCRIPTS: u64 = 64
 pub const MAX_SCRIPT_BYTES: u64 = 4194304
@@ -71,15 +71,15 @@ priv fn Page.report_all(mut p: Page, es: Vec<sangre_js.binding.Exception>) {
     for e in es { p.report(e) }
 }
 
-/// Records an aborted engine entry and charges its full step limit to the page budget.
+/// Records an aborted engine entry.
 priv fn Page.abort_note(mut p: Page, what: str) {
     p.aborted += 1
-    p.spent += STEPS
     p.host.note("[error] Aborted: $what exceeded the step limit")
 }
 
 priv fn Page.micro(mut p: Page) {
     let es = p.realm.run_microtasks(mut p.host)
+    p.spent += p.realm.steps_used()
     p.report_all(es)
     if p.realm.aborted() { p.abort_note("microtask") }
 }
@@ -113,6 +113,30 @@ pub fn Page.sweep(mut p: Page) {
     }
 }
 
+/// Collects unreachable JavaScript objects and destroys detached subtrees that
+/// nothing holds.
+pub fn Page.collect(mut p: Page) {
+    for cb in p.host.released { p.realm.release_callback(cb) }
+    p.host.released.clear()
+    let c = p.realm.collect(p.host)
+    if !c.released.is_empty() {
+        let queued: Vec<bool> = Vec.filled(p.host.tree.slots.len(), false)
+        for r in p.host.tree.loose { queued[r] = true }
+        for id in c.released {
+            if !p.host.tree.alive(id) { continue }
+            let root = id.index.to_u64()
+            while root != 0 && p.host.tree.slots[root].attached {
+                root = p.host.tree.doc.dom.nodes[root].parent
+            }
+            if root != 0 && !queued[root] {
+                queued[root] = true
+                p.host.tree.loose.push(root)
+            }
+        }
+    }
+    p.sweep()
+}
+
 /// Destroys a detached subtree now.
 pub fn Page.destroy(mut p: Page, n: sangre_js.binding.NodeId) {
     if !p.host.tree.alive(n) { return }
@@ -127,6 +151,7 @@ pub fn Page.destroy(mut p: Page, n: sangre_js.binding.NodeId) {
 
 pub fn Page.eval(mut p: Page, source: str, origin: str) -> sangre_js.binding.Completion {
     let c = p.realm.eval(mut p.host, source, origin)
+    p.spent += p.realm.steps_used()
     match c {
         .Value { v } => { let _ = v },
         .Thrown { e } => p.report(e),
@@ -147,6 +172,7 @@ pub fn Page.task(mut p: Page, t: sangre_js.binding.Task, what: str) {
         return
     }
     let r = p.realm.run_task(mut p.host)
+    p.spent += p.realm.steps_used()
     p.report_all(r.errors)
     if r.aborted { p.abort_note(what) }
     p.after()
@@ -301,6 +327,7 @@ pub fn Page.fire(mut p: Page, node: u64, e: sangre_js.binding.Event) -> bool {
     if !p.host.listens(target, e.kind) { return false }
     let id = p.host.tree.id(target)
     let d = p.realm.dispatch_event(mut p.host, id, e)
+    p.spent += p.realm.steps_used()
     p.report_all(d.errors)
     if d.aborted { p.abort_note("${e.kind} handler") }
     p.micro()
@@ -387,6 +414,7 @@ pub fn Page.settle(mut p: Page) needs { http.Client, http.HostLookup, std.sys.Cl
         p.host.now = std.num.max(n, p.host.now)
         total += 1
     }
+    p.collect()
     p.host.tree.doc.title = p.host.tree.doc.dom.title()
 }
 
@@ -396,7 +424,7 @@ pub fn Page.tick(mut p: Page) -> bool needs { http.Client, http.HostLookup, std.
     if real > p.host.now { p.host.now = real }
     p.spent = 0
     let before = p.host.tree.revision
-    let _ = p.pump()
+    if p.pump() > 0 { p.collect() }
     p.host.tree.revision != before
 }
 

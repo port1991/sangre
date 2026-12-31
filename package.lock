@@ -41,8 +41,8 @@ Lock {
       name: "sangre_js"
       url: "https://github.com/port1991/sangre-js.git"
       version: "0.1.0"
-      commit: "b51a74cf38da70d426b72f2049c688aa4c132586"
-      hash: "blake3:8da602d8cd03d28dcb12df18036443b7c9ec00d80de2cb4ba9c47ae4facc190b"
+      commit: "2974ccfabc92ab243e48b22840b2505911c617a0"
+      hash: "blake3:37b484d20ea8a48acbf9c6eb3d8fe8cabbb33639f64fdd5adab79d7c5627b03a"
     }
     LockedDep {
       name: "schedule"

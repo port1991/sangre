@@ -226,7 +226,7 @@ Tools: `open`, `read`, `links`, `click`, `forms`, `fill`, `submit`, `back`, `for
 $ printf 'open http://127.0.0.1:8000/click-counter.html\nclick #inc\nselect #count\nconsole\nquit\n' | bin/sangre agent --js --allow-private
 ```
 
-With `--js`, `click` accepts a CSS selector, and `select SELECTOR` and `console` are available in `agent` and `mcp`. `sangre console URL` prints a page's console output and script errors.
+With `--js`, `click` accepts a CSS selector, and `select SELECTOR` and `console` are available in `agent` and `mcp`. `sangre console URL` prints a page's console output and script errors. The engine collects unreachable JavaScript objects, and Sangre frees detached nodes when the page settles.
 
 ![Click counter after the acceptance sequence](docs/screenshots/js/click-counter.png)
 
@@ -271,7 +271,7 @@ python3 tools/js_e2e.py bin/sangre
 
 ## Known limitations
 
-- JavaScript is off unless `--js` is given. With `--js`, sangre-js supports only part of the language and the DOM, so most real sites' scripts stop with errors. Module scripts are skipped, `fetch` is limited to same-origin GET and POST, and the engine has no garbage collector yet.
+- JavaScript is off unless `--js` is given. With `--js`, sangre-js supports only part of the language and the DOM, so most real sites' scripts stop with errors. Module scripts are skipped, and `fetch` is limited to same-origin GET and POST. The garbage collector keeps a detached node alive if that node has event listeners, even when JavaScript can no longer reach it.
 - AVIF images are not drawn. Animated GIFs show only the first frame. A page loads at most 64 images.
 - SVG support covers paths, basic shapes, fill, stroke, transforms and `<use>`. SVG text, filters, masks and clip paths are not drawn.
 - At most two background layers are drawn per element.

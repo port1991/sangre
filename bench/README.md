@@ -67,21 +67,32 @@ Decoded images are capped at 16 MB per page, and images longer than 1200 pixels 
 
 ## Cost of JavaScript
 
-Measured with `sangre bench bench/pages.txt --runs 3 --parallel 2`, once without and once with `--js`. The click counter page was served locally and measured with 5 runs. Raw output is in [js-off.json](js-off.json), [js-on.json](js-on.json), [js-click-off.json](js-click-off.json) and [js-click-on.json](js-click-on.json).
+Measured on Dec 31, 2026 with sangre-js `2974ccf`, using `sangre bench bench/pages.txt --runs 3 --parallel 2`, once without and once with `--js`. The click counter page was served locally and measured with 5 runs. Raw output is in [js-off.json](js-off.json), [js-on.json](js-on.json), [js-click-off.json](js-click-off.json) and [js-click-on.json](js-click-on.json).
 
 | Page | Render without JS (ms) | Render with --js (ms) | Peak RSS without JS (MB) | Peak RSS with --js (MB) |
 |---|---:|---:|---:|---:|
-| example.com | 82 | 147 | 11.2 | 11.8 |
-| Wikipedia: Web browser | 313 | 332 | 20.5 | 20.7 |
-| Wikipedia: HTTP | 388 | 427 | 25.6 | 26.2 |
-| Python tutorial | 648 | 883 | 13.9 | 15.4 |
-| Hacker News | 1013 | 1263 | 13.0 | 13.5 |
-| RFC 9110 | 504 | 612 | 52.5 | 52.2 |
-| MDN: HTML | 719 | 703 | 15.6 | 16.0 |
-| W3C: HTML + CSS | 744 | 768 | 13.0 | 13.0 |
-| Effective Go | 475 | 776 | 16.1 | 17.1 |
-| Rust book | 241 | 275 | 14.6 | 16.2 |
-| Median of the ten pages | 490 | 658 | 15.1 | 16.1 |
-| Click counter (local) | 4 | 4 | 10.3 | 10.9 |
+| example.com | 77 | 66 | 11.7 | 12.4 |
+| Wikipedia: Web browser | 307 | 348 | 21.0 | 21.2 |
+| Wikipedia: HTTP | 422 | 466 | 26.0 | 26.8 |
+| Python tutorial | 259 | 390 | 14.3 | 16.5 |
+| Hacker News | 915 | 1275 | 13.3 | 14.2 |
+| RFC 9110 | 411 | 556 | 52.8 | 53.2 |
+| MDN: HTML | 419 | 530 | 15.9 | 16.8 |
+| W3C: HTML + CSS | 584 | 650 | 13.5 | 13.7 |
+| Effective Go | 405 | 636 | 16.4 | 22.4 |
+| Rust book | 242 | 313 | 14.9 | 31.9 |
+| Median of the ten pages | 408 | 498 | 15.4 | 19.0 |
+| Click counter (local) | 4 | 5 | 10.7 | 12.4 |
 
 Most scripts on these sites stop early because sangre-js does not support all of JavaScript yet, so these numbers understate what a complete engine would cost.
+
+**Comparison with the first JavaScript integration** (measured Dec 29, 2026):
+
+| Median peak RSS (MB) | First integration | sangre-js `2974ccf` |
+|---|---:|---:|
+| Ten public pages, without JS | 15.1 | 15.4 |
+| Ten public pages, with --js | 16.1 | 19.0 |
+| Click counter, without JS | 10.3 | 10.7 |
+| Click counter, with --js | 10.9 | 12.4 |
+
+The larger engine uses more peak memory during a single page load. Some scripts that stopped earlier now run further, such as on the Rust book page, which went from 16.2 MB to 31.9 MB with `--js`. The public pages and network conditions also changed between the two measurements.
