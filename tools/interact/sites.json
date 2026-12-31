@@ -1,0 +1,835 @@
+[
+  {
+    "id": "w3schools-dropdown",
+    "category": "menu",
+    "url": "https://www.w3schools.com/howto/tryhow_css_js_dropdown.htm",
+    "description": "Click dropdown button to toggle .show on #myDropdown",
+    "steps": [
+      {
+        "op": "expect_absent",
+        "selector": "#myDropdown.show"
+      },
+      {
+        "op": "click",
+        "selector": "button.dropbtn"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#myDropdown.show"
+      },
+      {
+        "op": "click",
+        "selector": "button.dropbtn"
+      },
+      {
+        "op": "expect_absent",
+        "selector": "#myDropdown.show"
+      }
+    ]
+  },
+  {
+    "id": "w3schools-topnav",
+    "category": "menu",
+    "url": "https://www.w3schools.com/howto/tryhow_js_topnav.htm",
+    "description": "Click hamburger icon to toggle .responsive on #myTopnav",
+    "steps": [
+      {
+        "op": "expect_absent",
+        "selector": "#myTopnav.responsive"
+      },
+      {
+        "op": "click",
+        "selector": "#myTopnav a.icon"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#myTopnav.responsive"
+      },
+      {
+        "op": "click",
+        "selector": "#myTopnav a.icon"
+      },
+      {
+        "op": "expect_absent",
+        "selector": "#myTopnav.responsive"
+      }
+    ]
+  },
+  {
+    "id": "w3schools-sidenav",
+    "category": "menu",
+    "url": "https://www.w3schools.com/howto/tryhow_js_sidenav.htm",
+    "description": "Open slide-out sidenav and close it",
+    "steps": [
+      {
+        "op": "click",
+        "selector": "span[onclick]"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#mySidenav[style*='250px']"
+      },
+      {
+        "op": "click",
+        "selector": "#mySidenav a.closebtn"
+      },
+      {
+        "op": "expect_absent",
+        "selector": "#mySidenav[style*='250px']"
+      }
+    ]
+  },
+  {
+    "id": "aria-menu-button",
+    "category": "menu",
+    "url": "https://www.w3.org/WAI/ARIA/apg/patterns/menu-button/examples/menu-button-actions/",
+    "description": "Open ARIA menu button and select Action 2",
+    "steps": [
+      {
+        "op": "expect_exists",
+        "selector": "#menubutton1[aria-expanded='false']"
+      },
+      {
+        "op": "click",
+        "selector": "#menubutton1"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#menubutton1[aria-expanded='true']"
+      },
+      {
+        "op": "click",
+        "selector": "#menu1 li:nth-child(2)"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#menubutton1[aria-expanded='false']"
+      }
+    ]
+  },
+  {
+    "id": "rust-book-nav",
+    "category": "menu",
+    "url": "https://doc.rust-lang.org/book/ch01-01-installation.html",
+    "description": "Open mdBook theme menu on The Rust Programming Language docs",
+    "steps": [
+      {
+        "op": "expect_exists",
+        "selector": "#mdbook-theme-toggle"
+      },
+      {
+        "op": "click",
+        "selector": "#mdbook-theme-toggle"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#mdbook-theme-toggle[aria-expanded='true']"
+      }
+    ]
+  },
+  {
+    "id": "w3schools-tabs",
+    "category": "tabs",
+    "url": "https://www.w3schools.com/howto/tryhow_js_tabs.htm",
+    "description": "Switch between London and Paris tabs",
+    "steps": [
+      {
+        "op": "click",
+        "selector": ".tab button:nth-child(2)"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#Paris[style*='block']"
+      },
+      {
+        "op": "expect_exists",
+        "selector": ".tab button:nth-child(2).active"
+      },
+      {
+        "op": "click",
+        "selector": ".tab button:nth-child(3)"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#Tokyo[style*='block']"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#Paris[style*='none']"
+      }
+    ]
+  },
+  {
+    "id": "aria-tabs",
+    "category": "tabs",
+    "url": "https://www.w3.org/WAI/ARIA/apg/patterns/tabs/examples/tabs-automatic/",
+    "description": "Switch ARIA tabs from tab-1 to tab-2",
+    "steps": [
+      {
+        "op": "expect_exists",
+        "selector": "#tab-1[aria-selected='true']"
+      },
+      {
+        "op": "click",
+        "selector": "#tab-2"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#tab-2[aria-selected='true']"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#tab-1[aria-selected='false']"
+      },
+      {
+        "op": "expect_absent",
+        "selector": "#tabpanel-2.is-hidden"
+      }
+    ]
+  },
+  {
+    "id": "jsonplaceholder-tabs",
+    "category": "tabs",
+    "url": "https://jsonplaceholder.typicode.com/",
+    "description": "Switch JSONPlaceholder API example tabs from GET to List",
+    "steps": [
+      {
+        "op": "expect_exists",
+        "selector": "#tab-get[aria-selected='true']"
+      },
+      {
+        "op": "click",
+        "selector": "#tab-list"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#tab-list[aria-selected='true']"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#tab-get[aria-selected='false']"
+      }
+    ]
+  },
+  {
+    "id": "w3schools-accordion",
+    "category": "accordion",
+    "url": "https://www.w3schools.com/howto/tryhow_js_accordion.htm",
+    "description": "Expand and collapse an accordion section",
+    "steps": [
+      {
+        "op": "click",
+        "selector": "button.accordion"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "button.accordion.active"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "div.panel[style*='block']"
+      },
+      {
+        "op": "click",
+        "selector": "button.accordion"
+      },
+      {
+        "op": "expect_absent",
+        "selector": "button.accordion.active"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "div.panel[style*='none']"
+      }
+    ]
+  },
+  {
+    "id": "w3schools-collapsible",
+    "category": "accordion",
+    "url": "https://www.w3schools.com/howto/tryhow_js_collapsible.htm",
+    "description": "Expand and collapse a collapsible content block",
+    "steps": [
+      {
+        "op": "click",
+        "selector": "button.collapsible"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "button.collapsible.active"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "div.content[style*='block']"
+      },
+      {
+        "op": "click",
+        "selector": "button.collapsible"
+      },
+      {
+        "op": "expect_absent",
+        "selector": "button.collapsible.active"
+      }
+    ]
+  },
+  {
+    "id": "aria-accordion",
+    "category": "accordion",
+    "url": "https://www.w3.org/WAI/ARIA/apg/patterns/accordion/examples/accordion/",
+    "description": "Toggle ARIA accordion section 1 closed and open",
+    "steps": [
+      {
+        "op": "expect_exists",
+        "selector": "#accordion1id[aria-expanded='true']"
+      },
+      {
+        "op": "click",
+        "selector": "#accordion1id"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#accordion1id[aria-expanded='false']"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#sect1[hidden]"
+      },
+      {
+        "op": "click",
+        "selector": "#accordion1id"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#accordion1id[aria-expanded='true']"
+      }
+    ]
+  },
+  {
+    "id": "aria-disclosure-faq",
+    "category": "accordion",
+    "url": "https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/examples/disclosure-faq/",
+    "description": "Expand and collapse an ARIA FAQ disclosure answer",
+    "steps": [
+      {
+        "op": "expect_exists",
+        "selector": "button[aria-controls='faq1_desc'][aria-expanded='false']"
+      },
+      {
+        "op": "click",
+        "selector": "button[aria-controls='faq1_desc']"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "button[aria-controls='faq1_desc'][aria-expanded='true']"
+      },
+      {
+        "op": "click",
+        "selector": "button[aria-controls='faq1_desc']"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "button[aria-controls='faq1_desc'][aria-expanded='false']"
+      }
+    ]
+  },
+  {
+    "id": "w3schools-modal",
+    "category": "modal",
+    "url": "https://www.w3schools.com/howto/tryhow_css_modal.htm",
+    "description": "Open modal dialog and close it with the close button",
+    "steps": [
+      {
+        "op": "click",
+        "selector": "#myBtn"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#myModal[style*='block']"
+      },
+      {
+        "op": "click",
+        "selector": "#myModal span.close"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#myModal[style*='none']"
+      }
+    ]
+  },
+  {
+    "id": "aria-dialog",
+    "category": "modal",
+    "url": "https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/examples/dialog/",
+    "description": "Open ARIA modal dialog and close it",
+    "steps": [
+      {
+        "op": "expect_exists",
+        "selector": "#dialog1.hidden"
+      },
+      {
+        "op": "click",
+        "selector": "#ex1 > button"
+      },
+      {
+        "op": "expect_absent",
+        "selector": "#dialog1.hidden"
+      }
+    ]
+  },
+  {
+    "id": "w3schools-number-val",
+    "category": "form",
+    "url": "https://www.w3schools.com/js/tryjs_validation_number.htm",
+    "description": "Validate out-of-range number then valid number 1-10",
+    "steps": [
+      {
+        "op": "fill",
+        "selector": "#numb",
+        "value": "99"
+      },
+      {
+        "op": "click",
+        "selector": "button"
+      },
+      {
+        "op": "expect_text",
+        "selector": "#demo",
+        "contains": "Input not valid"
+      },
+      {
+        "op": "fill",
+        "selector": "#numb",
+        "value": "7"
+      },
+      {
+        "op": "click",
+        "selector": "button"
+      },
+      {
+        "op": "expect_text",
+        "selector": "#demo",
+        "contains": "Input OK"
+      }
+    ]
+  },
+  {
+    "id": "w3schools-password-val",
+    "category": "form",
+    "url": "https://www.w3schools.com/howto/tryhow_js_password_val.htm",
+    "description": "Live password validation marks letter, capital, number, length valid",
+    "steps": [
+      {
+        "op": "expect_exists",
+        "selector": "#letter.invalid"
+      },
+      {
+        "op": "fill",
+        "form": 0,
+        "field": "psw",
+        "value": "Abcdef12"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#letter.valid"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#capital.valid"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#number.valid"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#length.valid"
+      }
+    ]
+  },
+  {
+    "id": "w3schools-form-steps",
+    "category": "form",
+    "url": "https://www.w3schools.com/howto/tryhow_js_form_steps.htm",
+    "description": "Multi-step form blocks empty step 1 then advances to step 2 when filled",
+    "steps": [
+      {
+        "op": "click",
+        "selector": "#nextBtn"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "input[name='fname'].invalid"
+      },
+      {
+        "op": "fill",
+        "form": 0,
+        "field": "fname",
+        "value": "Ada"
+      },
+      {
+        "op": "fill",
+        "form": 0,
+        "field": "lname",
+        "value": "Lovelace"
+      },
+      {
+        "op": "click",
+        "selector": "#nextBtn"
+      },
+      {
+        "op": "expect_exists",
+        "selector": ".step.finish"
+      }
+    ]
+  },
+  {
+    "id": "herokuapp-login",
+    "category": "form",
+    "url": "https://the-internet.herokuapp.com/login",
+    "description": "Fill and submit login form to reach the secure area",
+    "steps": [
+      {
+        "op": "fill",
+        "form": 0,
+        "field": "username",
+        "value": "tomsmith"
+      },
+      {
+        "op": "fill",
+        "form": 0,
+        "field": "password",
+        "value": "SuperSecretPassword!"
+      },
+      {
+        "op": "submit",
+        "form": 0
+      },
+      {
+        "op": "expect_read",
+        "contains": "You logged into a secure area!"
+      }
+    ]
+  },
+  {
+    "id": "w3schools-filter-list",
+    "category": "search",
+    "url": "https://www.w3schools.com/howto/tryhow_js_filter_list.htm",
+    "description": "Filter phonebook list by typing 'Cal' so Adele hides and Calvin stays",
+    "steps": [
+      {
+        "op": "fill",
+        "selector": "#myInput",
+        "value": "Cal"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#myUL li:first-child[style*='none']"
+      },
+      {
+        "op": "expect_absent",
+        "selector": "#myUL li:nth-child(5)[style*='none']"
+      }
+    ]
+  },
+  {
+    "id": "w3schools-filter-table",
+    "category": "search",
+    "url": "https://www.w3schools.com/howto/tryhow_js_filter_table.htm",
+    "description": "Filter customer table by typing 'Paris'",
+    "steps": [
+      {
+        "op": "fill",
+        "selector": "#myInput",
+        "value": "Paris"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#myTable tr:nth-child(2)[style*='none']"
+      },
+      {
+        "op": "expect_absent",
+        "selector": "#myTable tr:last-child[style*='none']"
+      }
+    ]
+  },
+  {
+    "id": "aria-combobox",
+    "category": "search",
+    "url": "https://www.w3.org/WAI/ARIA/apg/patterns/combobox/examples/combobox-autocomplete-list/",
+    "description": "Open ARIA state autocomplete combobox",
+    "steps": [
+      {
+        "op": "expect_exists",
+        "selector": "#cb1-input[aria-expanded='false']"
+      },
+      {
+        "op": "click",
+        "selector": "#cb1-button"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#cb1-input[aria-expanded='true']"
+      }
+    ]
+  },
+  {
+    "id": "mdn-can-store",
+    "category": "fetch",
+    "url": "https://mdn.github.io/learning-area/javascript/apis/fetching-data/can-store/",
+    "description": "Fetch products.json and filter results for 'beans'",
+    "steps": [
+      {
+        "op": "expect_exists",
+        "selector": "main section"
+      },
+      {
+        "op": "fill",
+        "form": 0,
+        "field": "searchTerm",
+        "value": "beans"
+      },
+      {
+        "op": "click",
+        "selector": "form button"
+      },
+      {
+        "op": "expect_text",
+        "selector": "main",
+        "contains": "baked beans"
+      }
+    ]
+  },
+  {
+    "id": "mdn-shopping-list",
+    "category": "todo",
+    "url": "https://mdn.github.io/learning-area/javascript/apis/document-manipulation/shopping-list-finished.html",
+    "description": "Add an item to MDN shopping list and delete it",
+    "steps": [
+      {
+        "op": "fill",
+        "form": 0,
+        "field": "item",
+        "value": "Apples"
+      },
+      {
+        "op": "click",
+        "selector": "form button"
+      },
+      {
+        "op": "expect_text",
+        "selector": "ul li span",
+        "contains": "Apples"
+      },
+      {
+        "op": "click",
+        "selector": "ul li button"
+      },
+      {
+        "op": "expect_absent",
+        "selector": "ul li"
+      }
+    ]
+  },
+  {
+    "id": "w3schools-todo",
+    "category": "todo",
+    "url": "https://www.w3schools.com/howto/tryhow_js_todo.htm",
+    "description": "Add a todo item and toggle it checked",
+    "steps": [
+      {
+        "op": "fill",
+        "selector": "#myInput",
+        "value": "Ship v0.4"
+      },
+      {
+        "op": "click",
+        "selector": "span.addBtn"
+      },
+      {
+        "op": "expect_text",
+        "selector": "#myUL li:last-child",
+        "contains": "Ship v0.4"
+      },
+      {
+        "op": "click",
+        "selector": "#myUL li:last-child"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#myUL li:last-child.checked"
+      }
+    ]
+  },
+  {
+    "id": "todomvc-es5",
+    "category": "todo",
+    "url": "https://todomvc.com/examples/javascript-es5/dist/",
+    "description": "Add a todo in TodoMVC ES5 with Enter",
+    "steps": [
+      {
+        "op": "fill",
+        "selector": "input.new-todo",
+        "value": "Buy milk"
+      },
+      {
+        "op": "key",
+        "selector": "input.new-todo",
+        "key": "Enter"
+      },
+      {
+        "op": "expect_text",
+        "selector": "ul.todo-list li label",
+        "contains": "Buy milk"
+      }
+    ]
+  },
+  {
+    "id": "mdn-number-guess",
+    "category": "counter",
+    "url": "https://mdn.github.io/learning-area/javascript/introduction-to-js-1/first-splash/number-guessing-game.html",
+    "description": "Submit a guess in MDN number guessing game and see counter/feedback",
+    "steps": [
+      {
+        "op": "fill",
+        "selector": "#guessField",
+        "value": "50"
+      },
+      {
+        "op": "click",
+        "selector": "input.guessSubmit"
+      },
+      {
+        "op": "expect_text",
+        "selector": "p.guesses",
+        "contains": "50"
+      }
+    ]
+  },
+  {
+    "id": "w3schools-toggle",
+    "category": "toggle",
+    "url": "https://www.w3schools.com/howto/tryhow_js_toggle_hide_show.htm",
+    "description": "Toggle #myDIV hidden and visible again",
+    "steps": [
+      {
+        "op": "click",
+        "selector": "button"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#myDIV[style*='none']"
+      },
+      {
+        "op": "click",
+        "selector": "button"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#myDIV[style*='block']"
+      }
+    ]
+  },
+  {
+    "id": "w3schools-dark-mode",
+    "category": "toggle",
+    "url": "https://www.w3schools.com/howto/tryhow_js_toggle_dark_mode.htm",
+    "description": "Toggle .dark-mode class on document.body",
+    "steps": [
+      {
+        "op": "expect_absent",
+        "selector": "body.dark-mode"
+      },
+      {
+        "op": "click",
+        "selector": "button"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "body.dark-mode"
+      },
+      {
+        "op": "click",
+        "selector": "button"
+      },
+      {
+        "op": "expect_absent",
+        "selector": "body.dark-mode"
+      }
+    ]
+  },
+  {
+    "id": "w3schools-snackbar",
+    "category": "timer",
+    "url": "https://www.w3schools.com/howto/tryhow_js_snackbar.htm",
+    "description": "Click button to show snackbar with .show class",
+    "steps": [
+      {
+        "op": "expect_absent",
+        "selector": "#snackbar.show"
+      },
+      {
+        "op": "click",
+        "selector": "button"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#snackbar.show"
+      }
+    ]
+  },
+  {
+    "id": "aria-switch",
+    "category": "toggle",
+    "url": "https://www.w3.org/WAI/ARIA/apg/patterns/switch/examples/switch-button/",
+    "description": "Toggle ARIA switch button aria-checked false -> true -> false",
+    "steps": [
+      {
+        "op": "expect_exists",
+        "selector": "button[role='switch'][aria-checked='false']"
+      },
+      {
+        "op": "click",
+        "selector": "button[role='switch']"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "button[role='switch'][aria-checked='true']"
+      },
+      {
+        "op": "click",
+        "selector": "button[role='switch']"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "button[role='switch'][aria-checked='false']"
+      }
+    ]
+  },
+  {
+    "id": "herokuapp-add-remove",
+    "category": "dynamic",
+    "url": "https://the-internet.herokuapp.com/add_remove_elements/",
+    "description": "Add an element button then delete it (jQuery)",
+    "steps": [
+      {
+        "op": "expect_absent",
+        "selector": "#elements button.added-manually"
+      },
+      {
+        "op": "click",
+        "selector": ".example > button"
+      },
+      {
+        "op": "expect_exists",
+        "selector": "#elements button.added-manually"
+      },
+      {
+        "op": "click",
+        "selector": "#elements button.added-manually"
+      },
+      {
+        "op": "expect_absent",
+        "selector": "#elements button.added-manually"
+      }
+    ]
+  }
+]
