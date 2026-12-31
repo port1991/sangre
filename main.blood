@@ -28,6 +28,7 @@ options:
                      search, agent, mcp)
   --no-media         skip images and web fonts for screenshot and layout
   --js               run page JavaScript with sangre-js (off by default)
+  --js-mode MODE     debug: JavaScript engine, vm (default) or tree
   --runs N           bench: repetitions per URL (default 1)
   --parallel N       bench: concurrent sessions (default 1)
   --mode MODE        bench: text or render (default render)
@@ -67,6 +68,21 @@ pub fn parse_args(args: Vec<str>) -> Opts {
             o.reader = true
         } else if a == "--js" {
             o.limits.js = true
+        } else if a == "--js-mode" {
+            if i >= args.len() {
+                o.err = "--js-mode needs a value"
+                return o
+            }
+            let v = args[i].clone()
+            i += 1
+            if v == "tree" {
+                o.limits.js_tree = true
+            } else if v == "vm" {
+                o.limits.js_tree = false
+            } else {
+                o.err = "--js-mode must be tree or vm"
+                return o
+            }
         } else if a == "--no-media" {
             o.media = false
         } else if a == "--profile" || a == "--mode" {

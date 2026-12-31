@@ -18,7 +18,7 @@ pub struct Tree {
     pub doc: sangre.doc.Document
     pub slots: Vec<Slot> = []
     pub free: Vec<u64> = []
-    /// Roots of detached subtrees.
+    /// Roots of detached subtrees to check at the next sweep.
     pub loose: Vec<u64> = []
     /// Scripts inserted into the document that still have to run.
     pub pending: Vec<u64> = []
@@ -108,6 +108,22 @@ pub fn Tree.text(mut t: Tree, s: str) -> u64 {
     t.alloc(sangre.html.Node { kind: .Text, text: sangre.text.own(s) })
 }
 
+/// The root of the detached subtree containing i, or 0 when i is connected.
+pub fn Tree.detached_root(t: Tree, i: u64) -> u64 {
+    let root = i
+    while root != 0 && t.slots[root].attached {
+        root = t.doc.dom.nodes[root].parent
+    }
+    root
+}
+
+/// Checks a detached subtree again after its contents changed.
+pub fn Tree.recheck(mut t: Tree, i: u64) {
+    if i == 0 || !t.slots[i].alive { return }
+    let root = t.detached_root(i)
+    if root != 0 { t.loose.push(root) }
+}
+
 pub fn Tree.detach(mut t: Tree, c: u64) {
     if c == 0 || !t.slots[c].attached { return }
     let p = t.doc.dom.nodes[c].parent
@@ -115,6 +131,7 @@ pub fn Tree.detach(mut t: Tree, c: u64) {
     t.doc.dom.nodes[c].parent = 0
     t.slots[c].attached = false
     t.loose.push(c)
+    t.recheck(p)
 }
 
 pub fn Tree.attach(mut t: Tree, p: u64, c: u64, at: u64) {
@@ -130,6 +147,7 @@ pub fn Tree.append(mut t: Tree, p: u64, c: u64) {
 }
 
 pub fn Tree.clear_children(mut t: Tree, p: u64) {
+    t.recheck(p)
     let kids = t.doc.dom.nodes[p].children.clone()
     for c in kids {
         t.doc.dom.nodes[c].parent = 0

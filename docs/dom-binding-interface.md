@@ -1,7 +1,7 @@
 # Sangre DOM binding interface
 
 Status: agreed with sangre-js and implemented in Sangre behind the `--js` flag,
-which is off by default. Sangre pins sangre-js at commit `2974ccf`.
+which is off by default. Sangre pins sangre-js at commit `17b07b71`.
 
 This file defines the boundary between the Sangre browser and its JavaScript
 engine, [port1991/sangre-js](https://github.com/port1991/sangre-js). The engine's
@@ -442,12 +442,19 @@ pub fn Realm.release_callback(mut r: Realm, cb: CallbackId)
 pub fn Realm.set_limits(mut r: Realm, limits: Limits)
 pub fn Realm.heap_stats(r: Realm) -> HeapStats
 /// Runs a full collection now. Returns reclaimed bytes and the detached nodes
-/// whose wrappers were released.
+/// whose wrappers were released by this call only.
 pub fn Realm.collect<H: Host>(mut r: Realm, host: H) -> Collected
 
+/// Returns and clears the nodes released by automatic and stress collections,
+/// each once and in release order. Does not run a collection.
+pub fn Realm.take_released(mut r: Realm) -> Vec<NodeId>
+
+/// Selects the bytecode VM (.Vm, the default) or the tree-walker (.Tree).
+pub fn Realm.set_exec_mode(mut r: Realm, mode: ExecMode)
+
 /// Steps used by the most recent eval, run_task (including its microtasks),
-/// dispatch_event or run_microtasks. An aborted entry counts as
-/// steps_per_task + 1. Returns 0 before any entry and after an empty run_task.
+/// dispatch_event or run_microtasks. An entry aborted by the step limit counts
+/// more than steps_per_task. Returns 0 before any entry and after an empty run_task.
 pub fn Realm.steps_used(r: Realm) -> u64
 
 /// Console output collected by the realm.
@@ -493,14 +500,21 @@ live object, a `CallbackId`-style rooted handle can be added.
   still referenced.
 - Automatic garbage collection is on by default. It runs when the heap reaches
   max(4 MiB, 2 × live memory after the previous collection), clamped to
-  `heap_bytes`. Automatic collection happens only at the exits of `eval`,
-  `run_task`, `dispatch_event` and `run_microtasks`. The engine discards the
-  `Collected` result of an automatic collection; Sangre's sweep after each
-  entry finds those nodes through `Realm.wrapper_nodes()`.
-- Sangre calls `Realm.collect` every time a page settles, both on load and
-  after events, and after a live window tick that ran tasks. For each live id
-  in `Collected.released`, Sangre finds the root of its detached subtree.
-  If any node in that subtree still has a wrapper or is a pending script, the
+  `heap_bytes`. The engine can collect at safepoints during an entry and checks
+  at the exits of `eval`, `run_task`, `dispatch_event` and `run_microtasks`.
+  If a collection ran during an entry, the engine collects once more when that
+  entry exits, even if the heap is below the threshold.
+- Automatic and stress collections queue released nodes for
+  `Realm.take_released()`. It returns and clears them, each node once and in
+  release order, without running a collection. Explicit `Realm.collect()`
+  returns only the nodes released by that call.
+- Sangre calls `Realm.take_released()` after every engine entry and when a page
+  settles. Sangre also calls `Realm.collect()` every time a page settles, both
+  on load and after events, and after a live window tick that ran tasks.
+  For nodes from either source, and for newly detached subtrees, Sangre checks
+  the current `Realm.wrapper_nodes()` before destroying anything, because script
+  may have wrapped a released node again. If the released node or any other
+  node in its detached subtree still has a wrapper or is a pending script, the
   whole subtree stays. Otherwise Sangre destroys it and calls
   `nodes_destroyed`.
 - When Sangre destroys nodes, it bumps their generations and calls
@@ -541,14 +555,27 @@ that loop alive.
 - Inline classic scripts run with `eval` and `run_microtasks`. External scripts
   and scripts inserted later run as `Task.Script`. `defer` and `async` scripts
   run after the other scripts. Module scripts are skipped.
+- Sangre runs scripts on the bytecode VM, which is the sangre-js default.
+  For debugging, `--js-mode tree` calls `Realm.set_exec_mode(.Tree)`, and
+  `--js-mode vm` selects the VM. Sangre never switches modes on its own.
 - Each script, event, task and microtask run gets 10,000,000 steps. JavaScript
   cannot catch a step-limit stop. Sangre reads it from `Completion.Aborted`,
   `TaskRun.aborted`, `Dispatched.aborted` and, after `run_microtasks`,
   `Realm.aborted()`. After every `eval`, `run_task`, `dispatch_event` and `run_microtasks`,
   Sangre adds `Realm.steps_used()` to the page's total. Sangre stops running
   further scripts once the total reaches 60,000,000.
-- After each engine call, Sangre reads `Realm.wrapper_nodes()`, destroys
-  detached subtrees that no wrapper refers to and calls `nodes_destroyed`.
+- The bytecode VM charges steps per basic block. The compiler adds up the
+  tree-walker cost of each block and charges that total at the end of the
+  block: before calls, `super()` calls and `new`, before returns, at loop heads
+  and on loop back-edges. Each charge checks the step limit. Counts are
+  deterministic for a given program and mode but can differ between the VM and
+  the tree-walker. An aborted VM entry can report more than
+  `steps_per_task + 1`, because the charge that crosses the limit adds the
+  whole block cost. The tree-walker reports `steps_per_task + 1`.
+- After each engine call, Sangre checks newly detached subtrees and the
+  subtrees of nodes returned by `Realm.take_released()`. It uses
+  `Realm.wrapper_nodes()` to keep subtrees that are still referenced, and calls
+  `nodes_destroyed` for the ones it destroys.
 - `console.log` reaches `Host.console` and is also kept by `Realm.output()`.
   Sangre adds script errors to the same log.
 - `fetch` is limited to same-origin `GET` and `POST`.

@@ -8,6 +8,8 @@ pub struct Limits {
     pub allow_private: bool = false
     /// Runs page scripts with sangre-js.
     pub js: bool = false
+    /// Debugging: run page scripts on the tree-walker instead of the bytecode VM.
+    pub js_tree: bool = false
 }
 
 pub struct Fetched {

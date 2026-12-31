@@ -226,7 +226,7 @@ Tools: `open`, `read`, `links`, `click`, `forms`, `fill`, `submit`, `back`, `for
 $ printf 'open http://127.0.0.1:8000/click-counter.html\nclick #inc\nselect #count\nconsole\nquit\n' | bin/sangre agent --js --allow-private
 ```
 
-With `--js`, `click` accepts a CSS selector, and `select SELECTOR` and `console` are available in `agent` and `mcp`. `sangre console URL` prints a page's console output and script errors. The engine collects unreachable JavaScript objects, and Sangre frees detached nodes when the page settles.
+With `--js`, `click` accepts a CSS selector, and `select SELECTOR` and `console` are available in `agent` and `mcp`. `sangre console URL` prints a page's console output and script errors. The engine runs scripts on its bytecode VM by default and supports `eval`, destructuring, and default and rest parameters. For debugging, add `--js-mode tree` to use the tree-walker, or `--js-mode vm` to use the VM explicitly. This flag does not turn JavaScript on by itself. The engine collects unreachable JavaScript objects, and Sangre frees detached nodes when the page settles.
 
 ![Click counter after the acceptance sequence](docs/screenshots/js/click-counter.png)
 

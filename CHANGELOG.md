@@ -7,14 +7,17 @@
 - `--js` runs page JavaScript with sangre-js. It is off by default.
 - `sangre console URL`, and the `console` and `select` agent tools and
   selector clicks when `--js` is on.
-- sangre-js at `2974ccf`. It adds destructuring, default and rest parameters,
-  and garbage collection of unreachable objects
-  and detached DOM nodes.
+- sangre-js at `17b07b71`. It runs scripts on a bytecode VM by default and adds
+  `eval`, destructuring, default and rest parameters, and garbage collection of
+  unreachable objects and detached DOM nodes.
+- `--js-mode tree|vm`, a debug flag that selects the JavaScript execution mode.
 
 ### Changed
 
 - The 60,000,000-step page budget counts the exact steps of every engine entry
   through `Realm.steps_used()`.
+- Sangre frees detached nodes from `Realm.take_released()` after automatic
+  collections, keeping any node or subtree that JavaScript still references.
 
 ## 0.3.0 - 2026-12-29
 

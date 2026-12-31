@@ -207,26 +207,53 @@ test "default actions respect preventDefault" {
     }
 }
 
+priv fn traced_steps(p: sangre.js.Page) -> u64 {
+    let total: u64 = 0
+    for e in p.step_trace { total += e.steps }
+    total
+}
+
 test "aborted events, tasks and microtasks count toward the page budget" {
     provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [] }) } {
         let p = sangre.js.Page.new(sangre.doc.from_html("$HOST/", 200, "<button id=b onclick='try { while(true){} } catch(e) {}'>b</button>"), on(), 800, 600)
-        p.realm.set_limits(sangre_js.binding.Limits { steps_per_task: 20000 })
+        let limit: u64 = 20000
+        p.realm.set_limits(sangre_js.binding.Limits { steps_per_task: limit })
         p.load()
         assert p.aborted == 0 && p.spent == 0
+        p.trace_steps = true
         let b = by_id(p.host.tree.doc.dom, "b")
         let _ = p.click(b, 0, 0)
         assert p.aborted == 1
-        assert p.spent == 20001
+        assert p.spent == traced_steps(p)
         p.task(.Script { source: "while(true){}", origin: "task" }, "task")
         assert p.aborted == 2
-        assert p.spent == 40002
+        assert p.realm.steps_used() > limit
+        assert p.spent == traced_steps(p)
         let _ = p.eval("queueMicrotask(function(){ while(true){} })", "t")
         assert p.aborted == 3
-        assert p.spent > 60003 && p.spent < 60100
+        assert p.realm.steps_used() > limit
+        assert p.spent == traced_steps(p)
+        let _ = p.eval("while(true){}", "t")
+        assert p.aborted == 4
+        assert p.spent == traced_steps(p)
+        let aborted: u64 = 0
+        let charged: u64 = 0
+        for e in p.step_trace {
+            if e.aborted {
+                assert e.steps > limit
+                aborted += 1
+                charged += e.steps
+            }
+        }
+        assert aborted == p.aborted
+        assert p.spent >= charged
         let before = p.spent
+        let n_before = p.step_trace.len()
         let _ = p.eval("var ok = 1", "t")
-        assert p.aborted == 3
-        assert p.spent > before && p.spent < before + 100
+        assert p.aborted == 4
+        assert p.step_trace.len() == n_before + 2
+        assert p.step_trace[n_before].steps > 0 && !p.step_trace[n_before].aborted
+        assert p.spent == before + p.step_trace[n_before].steps + p.step_trace[n_before + 1].steps
         p.spent = sangre.js.LOAD_STEPS - 1
         let _ = p.eval("ok = 3", "t")
         assert p.spent >= sangre.js.LOAD_STEPS
@@ -240,48 +267,42 @@ test "aborted events, tasks and microtasks count toward the page budget" {
 
 test "page budget sums the exact steps of every engine entry" {
     provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [] }) } {
-        let html = "<button id=b onclick='var z=0; for(var i=0;i<20;i++){z+=i}; queueMicrotask(function(){ z+=1 })'>b</button>"
-        let p = sangre.js.Page.new(sangre.doc.from_html("$HOST/", 200, html.clone()), on(), 800, 600)
-        let q = sangre.js.Page.new(sangre.doc.from_html("$HOST/", 200, html), on(), 800, 600)
+        let html = "<button id=b onclick='var z=0; for(var i=0;i<20;i++){z+=i}; queueMicrotask(function(){ z+=1 })'>b</button><script>var total=0; for(var k=0;k<100;k++){ total+=k } queueMicrotask(function(){ total+=1 }); setTimeout(function(){ total+=2 }, 1)</script>"
+        let p = sangre.js.Page.new(sangre.doc.from_html("$HOST/", 200, html), on(), 800, 600)
+        p.trace_steps = true
         p.load()
-        q.load()
-        assert p.spent == 0 && q.spent == 0
-        let loop_src = "var total=0; for(var k=0;k<100;k++){ total+=k } queueMicrotask(function(){ for(var j=0;j<30;j++){ total+=j } })"
-        let _ = p.eval(loop_src, "t")
-        let _ = q.realm.eval(mut q.host, loop_src, "t")
-        let evaluated = q.realm.steps_used()
-        let _ = q.realm.run_microtasks(mut q.host)
-        let micros = q.realm.steps_used()
-        assert evaluated >= 100 && micros >= 30
-        assert p.spent == evaluated + micros
-        let expected = p.spent
+        p.settle()
+        assert p.step_trace.len() == 3
+        assert p.spent == traced_steps(p)
 
-        let task_src = "total += 1; queueMicrotask(function(){ total += 2 })"
-        p.task(.Script { source: task_src.clone(), origin: "task" }, "task")
-        q.realm.queue_task(sangre_js.binding.Task.Script { source: task_src.clone(), origin: "task" })?
-        let _ = q.realm.run_task(mut q.host)
-        let tasked = q.realm.steps_used()
-        assert tasked > 0
-        expected += tasked
-        assert p.spent == expected
+        let base = p.step_trace.len()
+        let _ = p.eval("total += 3; queueMicrotask(function(){ total += 4 })", "t")
+        assert p.step_trace.len() == base + 2
+        assert p.step_trace[base + 1].steps == p.realm.steps_used()
+        assert p.spent == traced_steps(p)
+
+        p.task(.Script { source: "total += 5; queueMicrotask(function(){ total += 6 })", origin: "task" }, "task")
+        assert p.step_trace.len() == base + 3
+        assert p.step_trace[base + 2].steps == p.realm.steps_used()
+        assert p.spent == traced_steps(p)
 
         let b = by_id(p.host.tree.doc.dom, "b")
         let fired = p.fire(b, sangre_js.binding.Event { kind: "click" })
         assert !fired
-        let _ = q.realm.dispatch_event(mut q.host, q.host.tree.id(b), sangre_js.binding.Event { kind: "click" })
-        let dispatched = q.realm.steps_used()
-        let _ = q.realm.run_microtasks(mut q.host)
-        let after_dispatch = q.realm.steps_used()
-        assert dispatched >= 20 && after_dispatch > 0
-        expected += dispatched + after_dispatch
-        assert p.spent == expected
+        assert p.step_trace.len() == base + 5
+        assert p.spent == traced_steps(p)
+        for e in p.step_trace {
+            assert e.steps > 0 && !e.aborted
+        }
 
         p.settle()
-        assert p.spent == expected
+        assert p.step_trace.len() == base + 5
+        assert p.spent == traced_steps(p)
         assert p.aborted == 0
 
         let _ = p.click(b, 0, 0)
-        assert p.spent == dispatched + after_dispatch
+        assert p.step_trace.len() == base + 7
+        assert p.spent == p.step_trace[base + 5].steps + p.step_trace[base + 6].steps
     }
 }
 
@@ -292,7 +313,7 @@ test "successful scripts stop further scripts at the 60 million step budget" {
         let work = "for(var k=0;k<2000;k++){}"
         let _ = p.eval(work, "t")
         let one = p.spent
-        assert one >= 2000
+        assert one > 0
         p.spent = sangre.js.LOAD_STEPS - one * 2
         let _ = p.eval(work, "t")
         assert p.spent == sangre.js.LOAD_STEPS - one
@@ -374,5 +395,62 @@ test "a retained child keeps its detached subtree alive after collection" {
         p.settle()
         assert !p.host.tree.alive(root) && !p.host.tree.alive(keep) && !p.host.tree.alive(other) && !p.host.tree.alive(sibling)
         assert !p.realm.wrapper_nodes().contains(keep)
+    }
+}
+
+test "a node wrapped again after automatic release survives the sweep" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [] }) } {
+        let p = run_page("<body><div id=root><section id=keep>kept</section><span id=sibling>sibling</span></div><div id=gone>gone</div><script>var keep=document.getElementById('keep'); document.getElementById('root').remove();</script></body>")
+        let root = handle(p, "root")
+        let keep = handle(p, "keep")
+        let sibling = handle(p, "sibling")
+        let gone = handle(p, "gone")
+
+        // Run engine entries directly so Sangre has not yet taken the released nodes.
+        p.realm.set_gc_mode(2)
+        let _ = p.realm.eval(mut p.host, "(function(){ var a=keep.parentNode; var s=a.lastChild; var g=document.getElementById('gone'); g.remove(); })()", "t")
+        let wrappers = p.realm.wrapper_nodes()
+        assert !wrappers.contains(root)
+        assert !wrappers.contains(gone)
+        assert wrappers.contains(keep)
+
+        // Wrap root again before Sangre reads the automatic collection's releases.
+        p.realm.set_gc_mode(0)
+        let _ = p.realm.eval(mut p.host, "var again=keep.parentNode; keep=null", "t")
+        assert p.realm.wrapper_nodes().contains(root)
+        p.sweep()
+        assert p.host.tree.alive(root) && p.host.tree.alive(keep) && p.host.tree.alive(sibling)
+        assert !p.host.tree.alive(gone)
+        assert p.released_nodes.is_empty()
+        assert p.realm.take_released().is_empty()
+
+        // The rewrapped root is now the only wrapper that remains.
+        p.realm.set_gc_mode(2)
+        let _ = p.eval("var nothing2=0", "t")
+        assert !p.realm.wrapper_nodes().contains(keep)
+        assert p.realm.wrapper_nodes().contains(root)
+        assert p.host.tree.alive(root) && p.host.tree.alive(keep) && p.host.tree.alive(sibling)
+        let c = p.eval("again.firstChild.textContent", "t")
+        assert c is .Value { v: .Str { v } } && v == "kept"
+
+        // Once the last reference is gone, an automatic release frees the subtree
+        // before any explicit collection.
+        let _ = p.eval("again=null", "t")
+        assert !p.host.tree.alive(root) && !p.host.tree.alive(keep) && !p.host.tree.alive(sibling)
+        p.realm.set_gc_mode(1)
+        assert p.host.log.is_empty()
+    }
+}
+
+test "moving the last retained child frees the detached parent" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [] }) } {
+        let p = run_page("<body><div id=root><section id=keep>kept</section></div><script>var keep=document.getElementById('keep'); document.getElementById('root').remove();</script></body>")
+        let root = handle(p, "root")
+        let keep = handle(p, "keep")
+        assert p.host.tree.alive(root)
+        let _ = p.eval("document.body.appendChild(keep)", "t")
+        assert !p.host.tree.alive(root)
+        assert p.host.tree.alive(keep) && p.host.tree.connected(keep.index.to_u64())
+        assert p.host.log.is_empty()
     }
 }

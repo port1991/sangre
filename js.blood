@@ -1,5 +1,12 @@
 namespace sangre.js
 
+/// The steps one engine entry used.
+@derive(Copy)
+pub struct StepEntry {
+    pub steps: u64
+    pub aborted: bool
+}
+
 /// Steps one script, event or task may run before it is aborted.
 pub const STEPS: u64 = 10000000
 /// Steps all of a page's scripts, events, tasks and microtasks may run while it loads.
@@ -17,6 +24,11 @@ pub struct Page {
     pub aborted: u64 = 0
     pub errors: u64 = 0
     pub spent: u64 = 0
+    /// When set, records each engine entry for tests.
+    pub trace_steps: bool = false
+    pub step_trace: Vec<StepEntry> = []
+    /// Nodes released by automatic collections and not yet swept.
+    pub released_nodes: Vec<sangre_js.binding.NodeId> = []
     pub scripts: u64 = 0
     pub script_bytes: u64 = 0
     pub last_prevented: bool = false
@@ -31,7 +43,9 @@ pub fn blank() -> sangre.doc.Document { sangre.doc.from_html("", 0, "") }
 pub fn Page.new(move doc: sangre.doc.Document, lim: sangre.net.Limits, width: i64, height: i64) -> Page {
     let url = doc.url.clone()
     let host = Host { tree: sangre.dom.Tree.new(move doc), limits: lim, width, height }
+    let tree_mode = lim.js_tree
     let realm = sangre_js.Realm.create_realm(mut host, sangre_js.binding.RealmConfig { url: move url, limits: limits() })
+    if tree_mode { realm.set_exec_mode(sangre_js.ExecMode.Tree) }
     Page { realm: move realm, host: move host }
 }
 
@@ -71,6 +85,13 @@ priv fn Page.report_all(mut p: Page, es: Vec<sangre_js.binding.Exception>) {
     for e in es { p.report(e) }
 }
 
+/// Adds the most recent engine entry to the page budget.
+priv fn Page.charge(mut p: Page, aborted: bool) {
+    let used = p.realm.steps_used()
+    p.spent += used
+    if p.trace_steps { p.step_trace.push(StepEntry { steps: used, aborted: aborted }) }
+}
+
 /// Records an aborted engine entry.
 priv fn Page.abort_note(mut p: Page, what: str) {
     p.aborted += 1
@@ -79,7 +100,8 @@ priv fn Page.abort_note(mut p: Page, what: str) {
 
 priv fn Page.micro(mut p: Page) {
     let es = p.realm.run_microtasks(mut p.host)
-    p.spent += p.realm.steps_used()
+    p.charge(p.realm.aborted())
+    p.take_released()
     p.report_all(es)
     if p.realm.aborted() { p.abort_note("microtask") }
 }
@@ -91,25 +113,47 @@ priv fn Page.after(mut p: Page) {
     p.sweep()
 }
 
-/// Destroys detached subtrees that no script wrapper refers to.
+/// Takes the nodes released by automatic collections without running a collection.
+priv fn Page.take_released(mut p: Page) {
+    for id in p.realm.take_released() { p.released_nodes.push(id) }
+}
+
+/// Destroys newly detached subtrees and those whose wrappers were released,
+/// unless a current wrapper or pending script still holds them.
 pub fn Page.sweep(mut p: Page) {
-    if p.host.tree.loose.is_empty() { return }
+    p.take_released()
+    if p.host.tree.loose.is_empty() && p.released_nodes.is_empty() { return }
     let roots = std.mem.take(mut p.host.tree.loose)
+    let released = std.mem.take(mut p.released_nodes)
     let held: Vec<bool> = Vec.filled(p.host.tree.slots.len(), false)
     for id in p.realm.wrapper_nodes() {
         if p.host.tree.alive(id) { held[id.index.to_u64()] = true }
     }
     for n in p.host.tree.pending { held[n] = true }
+    let seen: Vec<bool> = Vec.filled(p.host.tree.slots.len(), false)
+    let candidates: Vec<u64> = []
     for r in roots {
-        if !p.host.tree.slots[r].alive || p.host.tree.slots[r].attached { continue }
+        if r != 0 && p.host.tree.slots[r].alive && !p.host.tree.slots[r].attached && !seen[r] {
+            seen[r] = true
+            candidates.push(r)
+        }
+    }
+    for id in released {
+        if !p.host.tree.alive(id) { continue }
+        let i = id.index.to_u64()
+        // Script may have wrapped the node again after the engine released it.
+        if held[i] { continue }
+        let root = p.host.tree.detached_root(i)
+        if root != 0 && !seen[root] {
+            seen[root] = true
+            candidates.push(root)
+        }
+    }
+    for r in candidates {
         let keep = for n in p.host.tree.subtree(r) {
             if held[n] { break true }
         } else { false }
-        if keep {
-            p.host.tree.loose.push(r)
-            continue
-        }
-        p.destroy(p.host.tree.id(r))
+        if !keep { p.destroy(p.host.tree.id(r)) }
     }
 }
 
@@ -118,22 +162,9 @@ pub fn Page.sweep(mut p: Page) {
 pub fn Page.collect(mut p: Page) {
     for cb in p.host.released { p.realm.release_callback(cb) }
     p.host.released.clear()
+    p.take_released()
     let c = p.realm.collect(p.host)
-    if !c.released.is_empty() {
-        let queued: Vec<bool> = Vec.filled(p.host.tree.slots.len(), false)
-        for r in p.host.tree.loose { queued[r] = true }
-        for id in c.released {
-            if !p.host.tree.alive(id) { continue }
-            let root = id.index.to_u64()
-            while root != 0 && p.host.tree.slots[root].attached {
-                root = p.host.tree.doc.dom.nodes[root].parent
-            }
-            if root != 0 && !queued[root] {
-                queued[root] = true
-                p.host.tree.loose.push(root)
-            }
-        }
-    }
+    for id in c.released { p.released_nodes.push(id) }
     p.sweep()
 }
 
@@ -151,7 +182,9 @@ pub fn Page.destroy(mut p: Page, n: sangre_js.binding.NodeId) {
 
 pub fn Page.eval(mut p: Page, source: str, origin: str) -> sangre_js.binding.Completion {
     let c = p.realm.eval(mut p.host, source, origin)
-    p.spent += p.realm.steps_used()
+    let eval_aborted = c is .Aborted { .. }
+    p.charge(eval_aborted)
+    p.take_released()
     match c {
         .Value { v } => { let _ = v },
         .Thrown { e } => p.report(e),
@@ -172,7 +205,8 @@ pub fn Page.task(mut p: Page, t: sangre_js.binding.Task, what: str) {
         return
     }
     let r = p.realm.run_task(mut p.host)
-    p.spent += p.realm.steps_used()
+    p.charge(r.aborted)
+    p.take_released()
     p.report_all(r.errors)
     if r.aborted { p.abort_note(what) }
     p.after()
@@ -233,8 +267,10 @@ pub fn Page.inserted(mut p: Page) needs { http.Client, http.HostLookup, std.sys.
     while !p.host.tree.pending.is_empty() {
         let n = p.host.tree.pending[0]
         p.host.tree.pending.drop_front(1)
+        p.host.tree.recheck(n)
         if !p.host.tree.slots[n].alive || !classic(p.host.tree.doc.dom, n) { continue }
         if !p.budget_left() {
+            for skipped in p.host.tree.pending { p.host.tree.recheck(skipped) }
             p.host.tree.pending.clear()
             p.host.note("[warn] skipped inserted scripts: script limit reached")
             return
@@ -327,7 +363,8 @@ pub fn Page.fire(mut p: Page, node: u64, e: sangre_js.binding.Event) -> bool {
     if !p.host.listens(target, e.kind) { return false }
     let id = p.host.tree.id(target)
     let d = p.realm.dispatch_event(mut p.host, id, e)
-    p.spent += p.realm.steps_used()
+    p.charge(d.aborted)
+    p.take_released()
     p.report_all(d.errors)
     if d.aborted { p.abort_note("${e.kind} handler") }
     p.micro()
@@ -424,7 +461,11 @@ pub fn Page.tick(mut p: Page) -> bool needs { http.Client, http.HostLookup, std.
     if real > p.host.now { p.host.now = real }
     p.spent = 0
     let before = p.host.tree.revision
-    if p.pump() > 0 { p.collect() }
+    if p.pump() > 0 {
+        p.collect()
+    } else {
+        p.sweep()
+    }
     p.host.tree.revision != before
 }
 
