@@ -290,6 +290,12 @@ priv fn App.after_js(mut a: App) -> bool needs { http.Client, http.HostLookup, s
         a.go(nav, "GET", "")
         return true
     }
+    if a.tabs[t].session.js_drain_go() {
+        a.moved()
+        return true
+    }
+    let cur_u = a.url()
+    if a.address != cur_u && a.focus != .Address { a.address = move cur_u }
     if a.tabs[t].session.js_changed() {
         if a.media {
             let at = a.tabs[t].session.at
@@ -633,8 +639,8 @@ pub fn App.draw(a: App, mut c: sangre.paint.Canvas) {
     let islot = f.slot(0, 18)
     for k in 0..bs.len() {
         let on = match k {
-            0 => s.at > 0,
-            1 => s.at + 1 < s.history.len(),
+            0 => s.can_back(),
+            1 => s.can_forward(),
             _ => true,
         }
         let col = if (k == 4 && a.store.is_bookmarked(u)) || (k == 5 && a.tabs[a.cur].reader) { ACCENT } else if on { INK } else { DIM }

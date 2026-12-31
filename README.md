@@ -218,17 +218,39 @@ forms: 3
 
 Tools: `open`, `read`, `links`, `click`, `forms`, `fill`, `submit`, `back`, `forward`, `search`, `list_sessions`, `close_session`. Every tool takes an optional `session` id, so each agent keeps its own history. Up to 16 sessions can be open at once. Each session has its own in-memory cookie jar. Add `--profile NAME` to `mcp` or `agent` to keep persistent cookies in a named profile.
 
-### JavaScript
+### JavaScript (`--js`, opt-in)
 
-`--js` runs page scripts with [sangre-js](https://github.com/port1991/sangre-js). It is off by default, and without it Sangre behaves as before. The flag works with the window, the command line, `agent`, `mcp` and `bench`.
+`--js` runs page JavaScript with [sangre-js](https://github.com/port1991/sangre-js) (pinned to `cbd60a65`). It stays **off by default** in v0.4.0 so non-JS browsing and the v0.3.0 MCP tool surface remain fast and unchanged, while opt-in `--js` enables interactive pages in the window, CLI, `agent`, `mcp`, and `bench`.
 
 ```console
-$ printf 'open http://127.0.0.1:8000/click-counter.html\nclick #inc\nselect #count\nconsole\nquit\n' | bin/sangre agent --js --allow-private
+$ printf 'open https://mdn.github.io/learning-area/javascript/apis/document-manipulation/shopping-list-finished.html\nfill #item Sangre v0.4.0\nclick Add item\nselect ul li span\nquit\n' | bin/sangre agent --js
 ```
 
-With `--js`, `click` accepts a CSS selector, and `select SELECTOR` and `console` are available in `agent` and `mcp`. `sangre console URL` prints a page's console output and script errors. The engine runs scripts on its bytecode VM by default and supports `eval`, destructuring, and default and rest parameters. For debugging, add `--js-mode tree` to use the tree-walker, or `--js-mode vm` to use the VM explicitly. This flag does not turn JavaScript on by itself. The engine collects unreachable JavaScript objects, and Sangre frees detached nodes when the page settles.
+With `--js` enabled:
+- `click` accepts CSS selectors as well as link indexes and text, and dispatches `input`/`change` on checkbox and radio toggles.
+- `fill` accepts a CSS `selector` (in addition to `form` + `field`) and dispatches `focus`, `input`, `keyup`, and `change`.
+- `key` dispatches `keydown`, `keypress`, and `keyup` (and submits enclosing forms on `Enter` unless prevented).
+- `select SELECTOR` and `console` inspect live DOM text and script output; `sangre agent --js` also supports `screenshot OUT.png`.
+- `fetch()` forwards safe custom request headers and honors the session cookie jar.
+- HTML5 form validation (`required`, `minlength`, `maxlength`, `min`, `max`, `type="email"`, `type="number"`, `novalidate`) runs on form submit.
+- Scripts run on sangre-js's bytecode VM by default (`--js-mode tree|vm` for debugging), with garbage collection of unreachable objects and detached DOM nodes.
 
-![Click counter after the acceptance sequence](docs/screenshots/js/click-counter.png)
+**Measured v0.4.0 results:**
+- **Real-site interactive harness ([`tools/interact/`](tools/interact/)):** 27 of 31 real public interactive sites pass (dropdowns, menus, tabs, accordions, disclosure, modals/dialogs, forms & password/number/multi-step validation, live list/table/combobox search & filter, todos, shopping list, number guessing game, toggles, timers, login).
+- **Rendering scoreboard (48 real sites + 72 CSS 2.1 reftests):** `--js` on scores **18 / 48** sites (median pixel diff 13.7%) and **69 / 72** CSS 2.1 reftests — identical to `--js` off (18 / 48, 14.2% median diff, 69 / 72), with zero regressions and zero crashes.
+- **`sangre bench` (10 pages):** median render 456 ms / 53.2 MB peak RSS (`--js` off) vs 612 ms / 53.5 MB peak RSS (`--js` on).
+
+**Current limits:** 4 of the 31 interactive test sites still fail on engine-side gaps (`?.` optional chaining, `XMLHttpRequest` + `DOMParser`, `Response.blob()` / `URL.createObjectURL()`, legacy jQuery 1.x init), and `<script type="module">` scripts are skipped. Each gap is documented with a minimal repro in [docs/engine-gaps-v04.md](docs/engine-gaps-v04.md).
+
+**Interactive before / after (`--js`):**
+
+| Dropdown menu (after click) | Dark mode toggle (after click) |
+|---|---|
+| ![Dropdown menu open](docs/screenshots/v04/dropdown-menu-after.png) | ![Dark mode toggled](docs/screenshots/v04/dark-mode-after.png) |
+
+| Number validation (after fill + submit) | MDN Shopping List (item added) |
+|---|---|
+| ![Number validation](docs/screenshots/v04/number-val-after.png) | ![Shopping list item added](docs/screenshots/v04/shopping-list-after.png) |
 
 ### Limits
 
@@ -248,59 +270,3 @@ blood check
 blood lint
 blood test
 ```
-
-The unit tests cover parsing, CSS, layout, images, cookies, fonts, painting, networking policy, sessions, the MCP protocol, the bench command and the window's controls. Network tests use a stubbed HTTP client.
-
-The MCP end-to-end test drives the real server with the official Python MCP SDK against public pages:
-
-```sh
-uv run --with mcp tools/mcp_e2e.py bin/sangre
-```
-
-The bench smoke test runs `sangre bench` against a local server:
-
-```sh
-python3 tools/bench_smoke.py bin/sangre
-```
-
-The JavaScript end-to-end test drives the click counter page through the MCP and agent bridges:
-
-```sh
-python3 tools/js_e2e.py bin/sangre
-```
-
-## Known limitations
-
-- JavaScript is off unless `--js` is given. With `--js`, sangre-js supports only part of the language and the DOM, so most real sites' scripts stop with errors. Module scripts are skipped, and `fetch` is limited to same-origin GET and POST. The garbage collector keeps a detached node alive if that node has event listeners, even when JavaScript can no longer reach it.
-- AVIF images are not drawn. Animated GIFs show only the first frame. A page loads at most 64 images.
-- SVG support covers paths, basic shapes, fill, stroke, transforms and `<use>`. SVG text, filters, masks and clip paths are not drawn.
-- At most two background layers are drawn per element.
-- CSS support is a subset. Masks, shadows, filters, rotation and scaling transforms and animations are missing, and `overflow` clipping is approximate, so complex layouts can be misaligned.
-- `::before` and `::after` only draw inline text. Positioned or block pseudo-elements are skipped, and icon fonts show as blank space.
-- Flexbox, grid and table layout use simplified sizing rules. Collapsed table borders and some margin collapsing cases are approximate.
-- `<iframe>` and `<object>` content is not embedded.
-- Some servers that only offer TLS 1.2 fail the TLS handshake.
-- Cookies work for plain HTML form logins. Logins that need JavaScript do not. SameSite uses an approximate site check rather than the full public suffix list.
-- The bundled fonts cover Latin, Greek, Cyrillic and common symbols. CJK, Arabic, Indic scripts and emoji show as placeholders, and there is no text shaping or kerning.
-- Web fonts must use TrueType outlines. CFF-based OpenType fonts are skipped, at most four web fonts load per page, and variable fonts use their default weight.
-- Dropdown menus cannot be changed in the window. There is no clipboard support.
-- Stylesheets and images load in parallel, but the window still waits while a page is fetched.
-- The desktop window needs X11 or XWayland on Linux. The CLI and MCP server do not.
-- DuckDuckGo sometimes answers automated searches with a bot challenge.
-
-## Roadmap
-
-- **JavaScript:** wider language and DOM support in [sangre-js](https://github.com/port1991/sangre-js), available now behind `--js`. See the [JavaScript engine plan](docs/js-engine-plan.md) and the [DOM binding interface](docs/dom-binding-interface.md).
-- **v2:** hand JavaScript-heavy sites off to Chrome, so those pages work while the rest stay in Sangre.
-- More complete grid, positioning, pseudo-element and overflow handling
-- Shadows, masks and more transforms
-- Wider font coverage and text shaping
-- Native windows on more platforms
-
-Changes in each release are listed in [CHANGELOG.md](CHANGELOG.md).
-
-## License
-
-MIT. See [LICENSE](LICENSE). The bundled sans-serif fonts are subsets of Liberation Sans ([assets/LIBERATION-LICENSE](assets/LIBERATION-LICENSE)) and the monospace font is a subset of DejaVu Sans Mono ([assets/DEJAVU-LICENSE](assets/DEJAVU-LICENSE)).
-
-Image resizing helpers in [pixlathe.blood](pixlathe.blood) are vendored from [pixlathe](https://github.com/port1991/pixlathe) (MIT). Image decoding and Brotli decompression use Blood's `image` and `brotli` packages.

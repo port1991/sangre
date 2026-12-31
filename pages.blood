@@ -111,7 +111,7 @@ pub fn start(s: Store) -> str {
 }
 
 pub fn about() -> str {
-    shell("About Sangre", "<h1>About Sangre</h1><p>Sangre 0.3 is a lightweight web browser with its own HTML parser, CSS engine, layout engine and software renderer, written in Blood.</p><div class=\"card\"><p>$DISCLAIMER</p></div><h2>Shortcuts</h2><ul><li>Ctrl+L: address bar</li><li>Ctrl+T: new tab</li><li>Ctrl+W: close tab</li><li>Ctrl+Tab: next tab</li><li>Ctrl+D: bookmark this page</li><li>Ctrl+R or F5: reload</li><li>Ctrl+E: reader mode</li><li>Alt+Left / Alt+Right: back / forward</li></ul><p class=\"muted\">Sangre does not run JavaScript. MIT licensed. powered by zatoshi.dev</p>")
+    shell("About Sangre", "<h1>About Sangre</h1><p>Sangre 0.4 is a lightweight web browser with its own HTML parser, CSS engine, layout engine and software renderer, written in Blood.</p><div class=\"card\"><p>$DISCLAIMER</p></div><h2>Shortcuts</h2><ul><li>Ctrl+L: address bar</li><li>Ctrl+T: new tab</li><li>Ctrl+W: close tab</li><li>Ctrl+Tab: next tab</li><li>Ctrl+D: bookmark this page</li><li>Ctrl+R or F5: reload</li><li>Ctrl+E: reader mode</li><li>Alt+Left / Alt+Right: back / forward</li></ul><p class=\"muted\">JavaScript is opt-in (--js), powered by sangre-js. MIT licensed. powered by zatoshi.dev</p>")
 }
 
 pub fn bookmarks(s: Store) -> str {

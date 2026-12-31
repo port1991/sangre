@@ -195,6 +195,9 @@ pub fn Session.run_scripts(mut s: Session, width: i64, height: i64) needs { http
     if !sangre.url.is_web(s.history[at].url) || s.history[at].status == 0 { return }
     let doc = std.mem.replace(mut s.history[at], sangre.js.blank())
     let p = sangre.js.start(move doc, s.limits, mut s.jar, width, height)
+    p.host.history_base = at.to_u32()
+    p.host.history = [(1, p.host.tree.doc.url.clone())]
+    p.host.history_at = 0
     p.swap(mut s.history[at])
     p.seen = p.host.tree.revision
     s.js.push(move p)
@@ -283,6 +286,7 @@ pub fn Session.js_nav(mut s: Session) -> str {
 
 pub fn Session.submit(mut s: Session, form: u64) needs { http.Client, http.HostLookup, std.sys.Clock, std.tasks.Tasks } fails { sangre.net.Error } {
     if s.history.is_empty() { fail .Refused { why: "no page is open" } }
+    if s.history[s.at].validate_form(form) is .Some(why) { fail .Refused { why } }
     let .Some(sub) = s.history[s.at].submission(form) else { fail .Refused { why: "no form with index $form" } }
     let from = s.history[s.at].url.clone()
     let doc = load_with(sub.url, sub.method, sub.body, s.limits, s.limits.js, mut s.jar, from)?
@@ -290,7 +294,28 @@ pub fn Session.submit(mut s: Session, form: u64) needs { http.Client, http.HostL
     s.run_scripts(1200, 820)
 }
 
+pub fn Session.can_back(s: Session) -> bool {
+    if s.has_js() && s.js[0].host.history_at > 0 { return true }
+    !s.history.is_empty() && s.at > 0
+}
+
+pub fn Session.can_forward(s: Session) -> bool {
+    if s.has_js() && s.js[0].host.history_at + 1 < s.js[0].host.history.len() { return true }
+    !s.history.is_empty() && s.at + 1 < s.history.len()
+}
+
+/// Traverses same-document history when possible, otherwise crosses documents.
 pub fn Session.back(mut s: Session) -> bool {
+    if s.has_js() && s.js[0].host.history_at > 0 {
+        s.js[0].host.history_at -= 1
+        let idx = s.js[0].host.history_at
+        let u = s.js[0].host.history[idx].1.clone()
+        s.history[s.at].url = u.clone()
+        s.history[s.at].base = u.clone()
+        s.js[0].host.tree.doc.url = u.clone()
+        s.js[0].host.tree.doc.base = move u
+        return true
+    }
     if s.history.is_empty() || s.at == 0 { return false }
     s.at -= 1
     s.js.clear()
@@ -298,10 +323,34 @@ pub fn Session.back(mut s: Session) -> bool {
 }
 
 pub fn Session.forward(mut s: Session) -> bool {
+    if s.has_js() && s.js[0].host.history_at + 1 < s.js[0].host.history.len() {
+        s.js[0].host.history_at += 1
+        let idx = s.js[0].host.history_at
+        let u = s.js[0].host.history[idx].1.clone()
+        s.history[s.at].url = u.clone()
+        s.history[s.at].base = u.clone()
+        s.js[0].host.tree.doc.url = u.clone()
+        s.js[0].host.tree.doc.base = move u
+        return true
+    }
     if s.history.is_empty() || s.at + 1 >= s.history.len() { return false }
     s.at += 1
     s.js.clear()
     true
+}
+
+/// Applies any pending async history.go(delta) request from script.
+pub fn Session.js_drain_go(mut s: Session) -> bool {
+    if !s.has_js() || s.js[0].host.pending_go == 0 { return false }
+    let d = s.js[0].host.pending_go
+    s.js[0].host.pending_go = 0
+    let moved = false
+    if d < 0 {
+        for _ in 0..(-d) { if s.back() { moved = true } else { break } }
+    } else {
+        for _ in 0..d { if s.forward() { moved = true } else { break } }
+    }
+    moved
 }
 
 /// Fetches a binary subresource for a page.

@@ -304,7 +304,7 @@ test "bench options and summary" {
     assert r.time_to_render_ms == .None && r.errors.len() == 1
     let rep = sangre.bench.Report { options: sangre.bench.options(sangre.bench.Config {}), results: [move r] }
     let js = std.json.encode(rep)
-    assert js.contains("\"schema\":1") && js.contains("\"version\":\"0.3.0\"") && js.contains("\"hardware\"")
+    assert js.contains("\"schema\":1") && js.contains("\"version\":\"0.4.0\"") && js.contains("\"hardware\"")
     assert (std.json.decode<sangre.bench.Report>(js) ?? sangre.bench.Report { options: sangre.bench.options(sangre.bench.Config {}) }).results.len() == 1
     let hw = sangre.bench.Hardware {}
     sangre.bench.parse_cpuinfo("processor : 0\nmodel name : Fast CPU\nprocessor : 1\n", mut hw)

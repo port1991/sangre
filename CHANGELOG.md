@@ -1,23 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-31
 
 ### Added
 
-- `--js` runs page JavaScript with sangre-js. It is off by default.
-- `sangre console URL`, and the `console` and `select` agent tools and
-  selector clicks when `--js` is on.
-- sangre-js at `17b07b71`. It runs scripts on a bytecode VM by default and adds
-  `eval`, destructuring, default and rest parameters, and garbage collection of
-  unreachable objects and detached DOM nodes.
-- `--js-mode tree|vm`, a debug flag that selects the JavaScript execution mode.
+- Opt-in JavaScript execution via `--js`, powered by [sangre-js](https://github.com/port1991/sangre-js) pinned to `cbd60a65` (bytecode VM default, `eval`, destructuring, default/rest parameters, ~40 DOM/Web APIs including `location`, `history`, `navigator`, `storage`, `cookie`, `getComputedStyle`, `URL`, `insertAdjacentHTML`, IDL event handlers, `window.event`, Effective Go/Rust Book RSS reduction, and garbage collection of unreachable objects and detached DOM nodes).
+- `sangre console URL`, `--js-mode tree|vm`, and `--js` agent/MCP tools: `console`, `select`, `key`, selector-based `click`, and selector-based `fill` (dispatching `focus`, `input`, `keyup`, and `change`).
+- `screenshot OUT.png` command in `sangre agent` to render live post-interaction DOM states.
+- HTML5 form validation (`required`, `minlength`, `maxlength`, `min`, `max`, `type="email"`, `type="number"`, `novalidate`) on form submission.
+- Real-site interactive JavaScript evaluation harness in `tools/interact/` (31 public interactive sites) and ranked engine gap report in `docs/engine-gaps-v04.md`.
 
 ### Changed
 
-- The 60,000,000-step page budget counts the exact steps of every engine entry
-  through `Realm.steps_used()`.
-- Sangre frees detached nodes from `Realm.take_released()` after automatic
-  collections, keeping any node or subtree that JavaScript still references.
+- `fetch()` now forwards safe custom request headers (stripping forbidden headers such as `Host`, `Cookie`, `Origin`, `Referer`), defaults to `Accept: */*`, honors `Request.credentials` (`.Omit` vs `.SameOrigin`/`.Include`), applies `Set-Cookie` to the session cookie jar, and allows `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, and `HEAD`.
+- Added Host-side `storage_keys`, `push_history`, `history_length`, and `history_go` support (documented in `docs/dom-binding-interface.md`), with same-document `back()`/`forward()` traversal wired into `Session` and the browser window toolbar.
+- Checkbox and radio clicks in `--js` mode dispatch `input` and `change` events; live window keyboard input dispatches `keypress`, `keyup`, and `change`.
+- The 60,000,000-step per-page script budget accounts for every engine entry through `Realm.steps_used()`, and Sangre frees detached DOM nodes via `Realm.take_released()`.
+- `--js` remains opt-in by default so non-JS browsing and the v0.3.0 MCP tool surface stay byte-identical and fast.
 
 ## 0.3.0 - 2026-12-29
 

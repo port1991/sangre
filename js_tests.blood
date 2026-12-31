@@ -454,3 +454,138 @@ test "moving the last retained child frees the detached parent" {
         assert p.host.log.is_empty()
     }
 }
+
+
+test "form validation checks required, length, email, number bounds, and novalidate" {
+    let html = "<body><form id=f1><input name=a required><input name=b minlength=3 value=hi><input name=c type=email value=bad><input name=d type=number min=1 max=10 value=99></form><form id=f2 novalidate><input name=a required></form></body>"
+    let d = sangre.doc.from_html("https://example.test/", 200, html)
+    let f1 = by_id(d.dom, "f1")
+    assert d.validate_form(0) is .Some(_)
+    assert d.validate_form(1) is .None
+    let a = d.dom.nodes[f1].children[0]
+    let b = d.dom.nodes[f1].children[1]
+    let c = d.dom.nodes[f1].children[2]
+    let dn = d.dom.nodes[f1].children[3]
+    d.set_field(a, "ok")
+    assert d.validate_form(0) is .Some(_)
+    d.set_field(b, "hey")
+    assert d.validate_form(0) is .Some(_)
+    d.set_field(c, "a@b.co")
+    assert d.validate_form(0) is .Some(_)
+    d.set_field(dn, "5")
+    assert d.validate_form(0) is .None
+}
+
+test "checkbox click dispatches input and change events" {
+    let html = "<body><input id=cb type=checkbox><div id=out></div><script>var log=[]; var cb=document.getElementById('cb'); cb.addEventListener('input', function(){ log.push('input:' + cb.checked); document.getElementById('out').textContent = log.join(','); }); cb.addEventListener('change', function(){ log.push('change:' + cb.checked); document.getElementById('out').textContent = log.join(','); });</script></body>"
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [page("/", html)] }) } {
+        let b = sangre.agent.Bridge { limits: on() }
+        let _ = b.call("open", sangre.agent.Args { url: "$HOST/" })
+        let _ = b.call("click", sangre.agent.Args { selector: "#cb" })
+        let r = b.call("select", sangre.agent.Args { selector: "#out" })
+        assert r.ok && r.text.contains("input:true,change:true")
+    }
+}
+
+test "selector fill and key tool dispatch keyboard and input events" {
+    let html = "<body><input id=q><div id=out></div><script>var ev=[]; var q=document.getElementById('q'); ['focus','input','keydown','keypress','keyup','change'].forEach(function(n){ q.addEventListener(n, function(e){ ev.push(n + ':' + q.value + ':' + (e.key || '')); document.getElementById('out').textContent = ev.join('|'); }); });</script></body>"
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [page("/", html)] }) } {
+        let b = sangre.agent.Bridge { limits: on() }
+        let _ = b.call("open", sangre.agent.Args { url: "$HOST/" })
+        let r1 = b.call("fill", sangre.agent.Args { selector: "#q", value: "abc" })
+        assert r1.ok
+        let r2 = b.call("key", sangre.agent.Args { selector: "#q", key: "Enter" })
+        assert r2.ok
+        let out = b.call("select", sangre.agent.Args { selector: "#out" }).text
+        assert out.contains("focus::")
+        assert out.contains("input:abc:")
+        assert out.contains("keyup:abc:")
+        assert out.contains("change:abc:")
+        assert out.contains("keydown:abc:Enter")
+        assert out.contains("keypress:abc:Enter")
+        assert out.contains("keyup:abc:Enter")
+    }
+}
+
+test "fetch with custom headers resolves json response" {
+    let routes: Vec<http.StubRoute> = [
+        page("/", "<body><div id=out></div><script>fetch('/api', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Custom': 'yes', 'Cookie': 'forged=1' }, body: '{}' }).then(function(r){ return r.json(); }).then(function(d){ document.getElementById('out').textContent = d.ok; });</script></body>"),
+        route("/api", "application/json", "{\"ok\":\"yes\"}"),
+    ]
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes }) } {
+        let b = sangre.agent.Bridge { limits: on() }
+        let _ = b.call("open", sangre.agent.Args { url: "$HOST/" })
+        let out = b.call("select", sangre.agent.Args { selector: "#out" }).text
+        assert out.contains("yes")
+    }
+}
+
+
+test "fetch applies Set-Cookie and honors credentials omit vs same-origin" {
+    let h_set = http.ClientHeaders.new()
+    h_set.set("content-type", "text/plain") ?? ()
+    h_set.set("set-cookie", "sid=abc123; Path=/") ?? ()
+    let r_set = http.StubRoute.any(.Exact { path: "/login" }, .Ok { status: 200, headers: move h_set, body: std.bytes.of_str("logged-in") })
+
+    let h_omit = http.ClientHeaders.new()
+    h_omit.set("content-type", "text/plain") ?? ()
+    h_omit.set("set-cookie", "ignored=1; Path=/") ?? ()
+    let r_omit = http.StubRoute.any(.Exact { path: "/anon" }, .Ok { status: 200, headers: move h_omit, body: std.bytes.of_str("anon") })
+
+    let html = "<body><div id=out></div><script>fetch('/login').then(function(){ document.getElementById('out').textContent = document.cookie; });</script></body>"
+    let routes: Vec<http.StubRoute> = [page("/", html), move r_set, move r_omit]
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes }) } {
+        let b = sangre.agent.Bridge { limits: on() }
+        let _ = b.call("open", sangre.agent.Args { url: "$HOST/" })
+        let ck = b.call("select", sangre.agent.Args { selector: "#out" }).text
+        assert ck.contains("sid=abc123")
+        assert b.sessions[0].jar.header("$HOST/api", 0, .SameSite).contains("sid=abc123")
+        // Verify Credentials.Omit does not store Set-Cookie into the page jar.
+        let p = sangre.js.Page.new(sangre.doc.from_html("$HOST/", 200, "<body></body>"), on(), 800, 600)
+        p.host.jar = b.sessions[0].jar.clone()
+        let _ = p.host.fetch(sangre_js.binding.Request { url: "/anon", credentials: .Omit })?
+        let _ = p.pump()
+        assert !p.host.jar.header("$HOST/api", 0, .SameSite).contains("ignored=1")
+    }
+}
+
+test "Host.storage_keys returns keys in stable insertion order" {
+    let doc = sangre.doc.from_html("https://example.test/", 200, "<body></body>")
+    let h = sangre.js.Host { tree: sangre.dom.Tree.new(move doc), limits: on() }
+    h.storage = [("alpha", "1"), ("beta", "2"), ("gamma", "3")]
+    h.session_storage = [("s1", "x"), ("s2", "y")]
+    let lk = h.storage_keys(false)
+    assert lk.len() == 3 && lk[0] == "alpha" && lk[1] == "beta" && lk[2] == "gamma"
+    let sk = h.storage_keys(true)
+    assert sk.len() == 2 && sk[0] == "s1" && sk[1] == "s2"
+}
+
+test "Host.push_history enforces same-origin and Session back/forward stays in-document" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig { routes: [page("/", "<body><p>home</p></body>")] }) } {
+        let s = sangre.session.Session.new("t", on())
+        s.open("$HOST/")?
+        assert s.has_js()
+        s.js[0].swap(mut s.history[s.at])
+        let id2 = s.js[0].host.push_history("$HOST/step2", false)?
+        assert id2 == 2
+        assert s.js[0].host.history_length() == 2
+        // Cross-origin must be refused.
+        let bad = try s.js[0].host.push_history("https://other.example/x", false)
+        assert bad is .Err(.Refused { .. })
+        // Replace updates current entry without growing length.
+        let id2r = s.js[0].host.push_history("$HOST/step2b", true)?
+        assert id2r == 2 && s.js[0].host.history_length() == 2
+        s.js[0].swap(mut s.history[s.at])
+        // Back and forward stay in the same document without clearing the JS realm.
+        assert s.back()
+        assert s.has_js()
+        assert s.history[s.at].url == "$HOST/"
+        assert s.forward()
+        assert s.has_js()
+        assert s.history[s.at].url == "$HOST/step2b"
+        // Async history_go(-1) drains cleanly.
+        s.js[0].host.history_go(-1)
+        assert s.js_drain_go()
+        assert s.history[s.at].url == "$HOST/"
+    }
+}

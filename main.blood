@@ -1,7 +1,7 @@
 namespace sangre
 
 pub const USAGE: str = """
-Sangre 0.3 - a lightweight web browser built with Blood, by zatoshi.dev
+Sangre 0.4 - a lightweight web browser built with Blood, by zatoshi.dev
 
 usage:
   sangre [URL]                     open the browser window
@@ -244,12 +244,26 @@ pub fn parse_line(line: str) -> (str, sangre.agent.Args) {
         "submit" => { a.form = sangre.text.parse_int(rest) ?? 0 },
         "fill" => {
             let ws = sangre.text.words(rest)
-            if ws.len() >= 2 {
+            if ws.len() >= 2 && (ws[0].starts_with("#") || ws[0].starts_with(".") || ws[0].starts_with("[")) {
+                a.selector = ws[0].clone()
+                let vals: Vec<str> = []
+                for k in 1..ws.len() { vals.push(ws[k].clone()) }
+                a.value = std.text.join(vals, " ")
+            } else if ws.len() >= 2 {
                 a.form = sangre.text.parse_int(ws[0]) ?? 0
                 a.field = ws[1].clone()
                 let vals: Vec<str> = []
                 for k in 2..ws.len() { vals.push(ws[k].clone()) }
                 a.value = std.text.join(vals, " ")
+            }
+        },
+        "key" => {
+            let ws = sangre.text.words(rest)
+            if ws.len() == 1 {
+                a.key = ws[0].clone()
+            } else if ws.len() >= 2 {
+                a.selector = ws[0].clone()
+                a.key = ws[1].clone()
             }
         },
         _ => {},
@@ -266,6 +280,42 @@ priv fn agent_repl(limits: sangre.net.Limits, profile: str) -> u8 needs { http.C
         let line = std.text.from_utf8_lossy(raw).trim()
         if line.is_empty() { continue }
         if line == "quit" || line == "exit" { return 0 }
+        if line == "storage" && !b.sessions.is_empty() && b.sessions[0].has_js() {
+            let lk = std.text.join(b.sessions[0].js[0].host.storage_keys(false), ", ")
+            let sk = std.text.join(b.sessions[0].js[0].host.storage_keys(true), ", ")
+            out("ok\nlocal: $lk\nsession: $sk\n.\n")
+            continue
+        }
+        if line == "history_len" && !b.sessions.is_empty() && b.sessions[0].has_js() {
+            let n = b.sessions[0].js[0].host.history_length()
+            out("ok\n$n\n.\n")
+            continue
+        }
+        if line.starts_with("go ") && !b.sessions.is_empty() && b.sessions[0].has_js() {
+            let d = (sangre.text.parse_int(line[3..line.len()].trim()) ?? 0).to_i32()
+            b.sessions[0].js[0].host.history_go(d)
+            let _ = b.sessions[0].js_drain_go()
+            out("ok\n${b.sessions[0].history[b.sessions[0].at].url}\n.\n")
+            continue
+        }
+        if line.starts_with("screenshot ") {
+            let dest = line[11..line.len()].trim()
+            if b.sessions.is_empty() || b.sessions[0].history.is_empty() {
+                out("error\nno page open\n.\n")
+                continue
+            }
+            let at = b.sessions[0].at
+            let fonts = sangre.font.load()
+            let p = sangre.session.render_full(mut b.sessions[0].history[at], mut fonts, 1000, 700, limits, mut b.sessions[0].jar)
+            let c = sangre.paint.Canvas.new(1000, 700)
+            c.fill(0, 0, 1000, 700, p.bg)
+            sangre.paint.page_with(mut c, fonts, p, sangre.font.unpack(sangre.data.LOGO), b.sessions[0].history[at].images, 0, 0, 0)
+            match try std.sys.Fs.write(dest, c.png()) {
+                .Ok(_) => out("ok\nwrote $dest\n.\n"),
+                .Err(_) => out("error\ncould not write $dest\n.\n"),
+            }
+            continue
+        }
         let (cmd, args) = parse_line(line)
         let o = b.call(cmd, args)
         b.persist()
@@ -319,7 +369,7 @@ pub fn main() -> u8 {
             return 0
         }
         if o.version {
-            out("sangre 0.3.0\n")
+            out("sangre 0.4.0\n")
             return 0
         }
         match o.cmd {

@@ -14,7 +14,9 @@ pub struct Fetch {
     pub id: u64
     pub url: str
     pub method: str
+    pub headers: Vec<(str, str)> = []
     pub body: str
+    pub credentials: sangre_js.binding.Credentials = .SameOrigin
 }
 
 pub struct Listener {
@@ -47,6 +49,11 @@ pub struct Host {
     pub session_storage: Vec<(str, str)> = []
     pub nav: str = ""
     pub nav_replace: bool = false
+    pub history: Vec<(u64, str)> = []
+    pub history_at: u64 = 0
+    pub history_base: u32 = 0
+    pub next_history_id: u64 = 2
+    pub pending_go: i32 = 0
     pub fonts: sangre.font.Fonts = sangre.font.Fonts { faces: [], names: [], bold: [], ascii: [] }
     pub view: sangre.layout.Page = sangre.layout.Page {}
     pub styles: Vec<sangre.style.Style> = []
@@ -529,10 +536,17 @@ impl sangre_js.binding.Host for Host {
         let url = sangre.url.without_frag(sangre.url.resolve(h.tree.doc.base, req.url))
         if (try sangre.net.check_url(url, h.limits)) is .Err(e) { fail .Refused { why: e.message() } }
         if origin_of(url) != origin_of(h.tree.doc.url) { fail .Refused { why: "cross-origin fetch is not supported" } }
-        if req.method != "GET" && req.method != "POST" { fail .Refused { why: "only GET and POST are supported" } }
+        let m = req.method
+        if m != "GET" && m != "POST" && m != "PUT" && m != "PATCH" && m != "DELETE" && m != "HEAD" { fail .Refused { why: "unsupported HTTP method $m" } }
+        let hdrs: Vec<(str, str)> = []
+        for (k, v) in req.headers {
+            let lk = sangre.text.lower(k.trim())
+            if lk.is_empty() || lk == "host" || lk == "cookie" || lk == "content-length" || lk == "origin" || lk == "referer" || lk == "connection" || lk == "user-agent" { continue }
+            hdrs.push((move lk, v.clone()))
+        }
         let id = h.next_id
         h.next_id += 1
-        h.fetches.push(Fetch { id, url: move url, method: req.method.clone(), body: std.text.from_utf8_lossy(req.body) })
+        h.fetches.push(Fetch { id, url: move url, method: req.method.clone(), headers: move hdrs, body: std.text.from_utf8_lossy(req.body), credentials: req.credentials })
         sangre_js.binding.RequestId { v: id }
     }
     fn abort(mut h: Host, r: sangre_js.binding.RequestId) { h.fetches.retain { f => f.id != r.v } }
@@ -542,6 +556,10 @@ impl sangre_js.binding.Host for Host {
     fn navigate(mut h: Host, url: str, replace: bool) fails { sangre_js.binding.HostError } {
         let u = sangre.url.resolve(h.tree.doc.base, url)
         if (try sangre.net.check_url(u, h.limits)) is .Err(e) { fail .Refused { why: e.message() } }
+        if sangre.url.without_frag(u) == sangre.url.without_frag(h.tree.doc.url) && u != h.tree.doc.url {
+            let _ = h.push_history(u, replace)?
+            return
+        }
         h.nav = move u
         h.nav_replace = replace
     }
@@ -570,12 +588,30 @@ impl sangre_js.binding.Host for Host {
     }
     fn storage_set(mut h: Host, session: bool, key: str, value: Option<str>) fails { sangre_js.binding.HostError } {
         let st = if session { h.session_storage.clone() } else { h.storage.clone() }
-        st.retain { e => e.0 != key }
-        if value is .Some(v) {
-            let total = key.len() + v.len()
-            for (k, x) in st { total += k.len() + x.len() }
-            if total > 5242880 { fail .Limit { what: "storage is full" } }
-            st.push((sangre.text.own(key), sangre.text.own(v)))
+        match value {
+            .None => st.retain { e => e.0 != key },
+            .Some(v) => {
+                let total = key.len() + v.len()
+                let found = false
+                for i in 0..st.len() {
+                    if st[i].0 == key {
+                        found = true
+                    } else {
+                        total += st[i].0.len() + st[i].1.len()
+                    }
+                }
+                if total > 5242880 { fail .Limit { what: "storage is full" } }
+                if found {
+                    for i in 0..st.len() {
+                        if st[i].0 == key {
+                            st[i] = (sangre.text.own(key), sangre.text.own(v))
+                            break
+                        }
+                    }
+                } else {
+                    st.push((sangre.text.own(key), sangre.text.own(v)))
+                }
+            },
         }
         if session { h.session_storage = move st } else { h.storage = move st }
     }
@@ -594,4 +630,49 @@ impl sangre_js.binding.Host for Host {
 pub fn origin_of(url: str) -> str {
     let .Some(u) = sangre.url.parse(url) else { return "" }
     "${u.scheme}://${sangre.text.lower(u.host)}"
+}
+
+/// Returns storage keys for the page's origin in insertion order.
+pub fn Host.storage_keys(h: Host, session: bool) -> Vec<str> {
+    let st = if session { h.session_storage } else { h.storage }
+    let out: Vec<str> = []
+    for (k, _) in st { out.push(k.clone()) }
+    out
+}
+
+/// Pushes or replaces a same-origin history entry without navigating.
+pub fn Host.push_history(mut h: Host, url: str, replace: bool) -> u64 fails { sangre_js.binding.HostError } {
+    if (try sangre.net.check_url(url, h.limits)) is .Err(e) { fail .Refused { why: e.message() } }
+    if origin_of(url) != origin_of(h.tree.doc.url) { fail .Refused { why: "history URL must be same-origin" } }
+    if h.history.is_empty() {
+        h.history.push((1, h.tree.doc.url.clone()))
+        h.history_at = 0
+    }
+    let id: u64 = 1
+    if replace {
+        id = h.history[h.history_at].0
+        h.history[h.history_at] = (id, sangre.text.own(url))
+    } else {
+        let kept: Vec<(u64, str)> = []
+        for i in 0..(h.history_at + 1) { kept.push(h.history[i].clone()) }
+        h.history = move kept
+        id = h.next_history_id
+        h.next_history_id += 1
+        h.history.push((id, sangre.text.own(url)))
+        h.history_at = h.history.len() - 1
+    }
+    h.tree.doc.url = sangre.text.own(url)
+    h.tree.doc.base = sangre.text.own(url)
+    id
+}
+
+/// Total session history length visible to this document.
+pub fn Host.history_length(h: Host) -> u32 {
+    let own = if h.history.is_empty() { 1 } else { h.history.len().to_u32() }
+    h.history_base + own
+}
+
+/// Records an async history traversal request for Sangre to execute.
+pub fn Host.history_go(mut h: Host, delta: i32) {
+    h.pending_go += delta
 }

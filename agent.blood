@@ -28,6 +28,7 @@ pub struct Args {
     pub max_chars: i64 = 20000
     pub reader: bool = false
     pub selector: str = ""
+    pub key: str = ""
 }
 
 pub fn Bridge.slot(mut b: Bridge, id: str) -> Option<u64> {
@@ -101,21 +102,67 @@ pub fn Bridge.call(mut b: Bridge, tool: str, a: Args) -> Outcome needs { http.Cl
                 if b.sessions[k].has_js() { return b.js_click(k, a) }
             },
             "fill" => {
-                if b.sessions[k].has_js() && a.form >= 0 && !a.field.is_empty() {
-                    let fs = b.sessions[k].history[at].forms()
+                if b.sessions[k].has_js() {
                     let node: u64 = 0
-                    if a.form.to_u64() < fs.len() {
-                        for fl in fs[a.form.to_u64()].fields {
-                            if fl.name == a.field || b.sessions[k].history[at].dom.attr_or(fl.node, "id") == a.field { node = fl.node }
+                    let label = a.field.clone()
+                    if !a.selector.is_empty() {
+                        label = a.selector.clone()
+                        match try b.sessions[k].js_find(a.selector) {
+                            .Ok(f) => { node = f ?? return bad("no element matches ${a.selector}") },
+                            .Err(_) => return bad("invalid selector ${a.selector}"),
+                        }
+                    } else if a.form >= 0 && !a.field.is_empty() {
+                        let fs = b.sessions[k].history[at].forms()
+                        if a.form.to_u64() < fs.len() {
+                            for fl in fs[a.form.to_u64()].fields {
+                                if fl.name == a.field || b.sessions[k].history[at].dom.attr_or(fl.node, "id") == a.field { node = fl.node }
+                            }
                         }
                     }
                     if node != 0 {
+                        let _ = b.sessions[k].js_event(node, sangre_js.binding.Event { kind: "focus", bubbles: false, cancelable: false })
                         b.sessions[k].history[at].set_field(node, a.value)
                         b.sessions[k].js_touch(node)
                         let _ = b.sessions[k].js_event(node, sangre_js.binding.Event { kind: "input", cancelable: false })
-                        return good("filled ${a.field}")
+                        let last_key = if a.value.is_empty() { "Backspace" } else { sangre.text.sub(a.value, a.value.len() - 1, a.value.len()) }
+                        let _ = b.sessions[k].js_event(node, sangre_js.binding.Event { kind: "keyup", cancelable: false, key: move last_key })
+                        let _ = b.sessions[k].js_event(node, sangre_js.binding.Event { kind: "change", cancelable: false })
+                        return good("filled $label")
                     }
                 }
+            },
+            "key" => {
+                if !b.sessions[k].has_js() { return bad("no JavaScript realm on this page") }
+                if a.key.is_empty() { return bad("key is required") }
+                let target: u64 = b.sessions[k].history[at].dom.first("body") ?? 0
+                if !a.selector.is_empty() {
+                    match try b.sessions[k].js_find(a.selector) {
+                        .Ok(f) => { target = f ?? return bad("no element matches ${a.selector}") },
+                        .Err(_) => return bad("invalid selector ${a.selector}"),
+                    }
+                }
+                let prevented = b.sessions[k].js_event(target, sangre_js.binding.Event { kind: "keydown", key: a.key.clone(), code: a.key.clone() })
+                if !prevented && (a.key.len() == 1 || a.key == "Enter") {
+                    let _ = b.sessions[k].js_event(target, sangre_js.binding.Event { kind: "keypress", key: a.key.clone(), code: a.key.clone() })
+                }
+                let _ = b.sessions[k].js_event(target, sangre_js.binding.Event { kind: "keyup", cancelable: false, key: a.key.clone(), code: a.key.clone() })
+                if !prevented && a.key == "Enter" {
+                    let d = b.sessions[k].history[at]
+                    if d.dom.ancestor(target, "form") is .Some(f) {
+                        let fs = d.forms()
+                        for i in 0..fs.len() {
+                            if fs[i].node != f { continue }
+                            if !b.sessions[k].js_event(f, sangre_js.binding.Event { kind: "submit" }) {
+                                let r = try b.sessions[k].submit(i)
+                                if r is .Err(e) { return bad(e.message()) }
+                            }
+                            break
+                        }
+                    }
+                }
+                let flag = if prevented { "true" } else { "false" }
+                return good("${summary(b.sessions[k])}
+default_prevented: $flag")
             },
             "submit" => {
                 if b.sessions[k].has_js() && a.form >= 0 {
@@ -291,6 +338,8 @@ default_prevented: $flag")
                     let on = d.dom.has_attr(n, "checked")
                     b.sessions[k].history[at].set_field(n, if on { "off" } else { "on" })
                     b.sessions[k].js_touch(n)
+                    let _ = b.sessions[k].js_event(n, sangre_js.binding.Event { kind: "input", cancelable: false })
+                    let _ = b.sessions[k].js_event(n, sangre_js.binding.Event { kind: "change", cancelable: false })
                 } else if kind == "submit" || kind == "image" {
                     if d.dom.ancestor(n, "form") is .Some(f) {
                         let fs = d.forms()
@@ -361,10 +410,14 @@ pub fn tools_list() -> str {
 
 /// The tool list with the tools that --js adds.
 pub fn js_tools_list() -> str {
-    let base = tools_list().replace("\"description\":\"Follow a link by index or by its text.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{", "\"description\":\"Click an element by selector, or a link by index or text.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"selector\":{\"type\":\"string\"},")
+    let base = tools_list()
+        .replace("\"description\":\"Follow a link by index or by its text.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{", "\"description\":\"Click an element by selector, or a link by index or text.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"selector\":{\"type\":\"string\"},")
+        .replace("\"description\":\"Set a form field value.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{", "\"description\":\"Set an input or form field value by CSS selector, or by form index and field name.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"selector\":{\"type\":\"string\"},")
+        .replace("\"required\":[\"field\",\"value\"]", "\"required\":[\"value\"]")
     let extra: Vec<str> = [
         tool_json(Tool { name: "console", desc: "Return the page's console output and script errors.", props: "", req: "" }),
         tool_json(Tool { name: "select", desc: "Return the text content of the first element matching a CSS selector.", props: "\"selector\":{\"type\":\"string\"}", req: "\"selector\"" }),
+        tool_json(Tool { name: "key", desc: "Send keydown, keypress and keyup events to an element matching a CSS selector (or the document body).", props: "\"selector\":{\"type\":\"string\"},\"key\":{\"type\":\"string\"}", req: "\"key\"" }),
     ]
     "${base[0..base.len() - 2]},${std.text.join(extra, ",")}]}"
 }
@@ -382,6 +435,7 @@ priv fn read_args(c: std.json.Cursor) -> Args fails { std.json.Bad } {
         max_chars: c.i64_or("max_chars", 20000)?,
         reader: c.bool_or("reader", false)?,
         selector: c.str_or("selector", "")?,
+        key: c.str_or("key", "")?,
     }
 }
 
@@ -406,7 +460,7 @@ pub fn Bridge.handle(mut b: Bridge, line: str) -> str needs { http.Client, http.
                 if want == "2024-11-05" || want == "2025-03-26" || want == "2025-06-18" || want == "2025-11-25" { ver = want }
             }
             let about = if b.limits.js { "Sangre is a headless browser with JavaScript enabled." } else { "Sangre is a headless text browser without JavaScript." }
-            reply(id, "{\"protocolVersion\":\"$ver\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sangre\",\"version\":\"0.3.0\"},\"instructions\":\"$about Pass a distinct session id per agent.\"}")
+            reply(id, "{\"protocolVersion\":\"$ver\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sangre\",\"version\":\"0.4.0\"},\"instructions\":\"$about Pass a distinct session id per agent.\"}")
         },
         "ping" => reply(id, "{}"),
         "tools/list" => reply(id, if b.limits.js { js_tools_list() } else { tools_list() }),

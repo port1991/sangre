@@ -285,8 +285,12 @@ pub enum FetchResult {
 `set_timer`, `request_frame` and `fetch` only record the work and return.
 When a timer is due or a request finishes, Sangre queues a `Task` on the realm.
 
-The engine's `fetch` ignores request headers and the `credentials` option for
-now, so `Request.headers` arrives empty and `credentials` keeps its default.
+Sangre forwards safe custom `Request.headers` (stripping forbidden headers such
+as `Host`, `Cookie`, `Origin`, `Referer`) and honors `Request.credentials`
+(`.Omit` neither sends cookies nor stores `Set-Cookie`; `.SameOrigin` and
+`.Include` send cookies from the page's jar and apply `Set-Cookie` response
+headers to it). `XMLHttpRequest` uses this same `fetch` / `abort` /
+`FetchDone` Host path and adds no new Host methods.
 
 Sangre enforces network policy: http and https only, the session's
 `Limits`, the private-address block, the page's cookie jar, same-origin and
@@ -302,6 +306,10 @@ returned to script.
     fn set_cookie(mut h: Self, value: str)
     fn storage_get(h: Self, session: bool, key: str) -> Option<str>
     fn storage_set(mut h: Self, session: bool, key: str, value: Option<str>) fails { HostError }
+    fn storage_keys(h: Self, session: bool) -> Vec<str>
+    fn push_history(mut h: Self, url: str, replace: bool) -> u64 fails { HostError }
+    fn history_length(h: Self) -> u32
+    fn history_go(mut h: Self, delta: i32)
     fn console(mut h: Self, level: Level, text: str)
 }
 
@@ -311,6 +319,19 @@ pub enum Level { Log, Info, Warn, Error, Debug }
 
 `navigate` records the request; Sangre performs it after the current engine
 call returns. `cookie` never exposes `HttpOnly` cookies.
+
+`storage_keys(session)` returns the keys for the page's origin in stable
+insertion order so the engine can implement `Storage.length` and
+`Storage.key(i)` for pre-existing keys.
+
+`push_history(url, replace)` receives an already-resolved URL, fails with
+`HostError.Refused` if not same-origin, updates the address bar without
+navigating, and returns the new or replaced entry id. `history_length()`
+returns total visible session history length. `history_go(delta)` records an
+async traversal; when back, forward, or `go` lands on an entry pushed by the
+current document, Sangre calls `realm.history_traversed(mut host, entry: u64)`
+to update `location` and fire `popstate`, while cross-document traversals
+perform a normal navigation.
 
 ## What the engine exposes to Sangre: `Realm`
 

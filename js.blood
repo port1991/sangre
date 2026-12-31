@@ -387,8 +387,13 @@ pub fn Page.pump(mut p: Page) -> u64 needs { http.Client, http.HostLookup, std.s
     p.inserted()
     let fs = std.mem.replace(mut p.host.fetches, [])
     for f in fs {
-        let o = sangre.net.Opts { from: p.host.tree.doc.url.clone(), navigation: false, binary: true }
-        let r = try sangre.net.fetch_with(f.url, f.method, f.body, p.host.limits, mut p.host.jar, o)
+        let o = sangre.net.Opts { from: p.host.tree.doc.url.clone(), navigation: false, binary: true, js_fetch: true, headers: f.headers.clone() }
+        let omit_jar = sangre.cookie.Jar {}
+        let r = if f.credentials == .Omit {
+            try sangre.net.fetch_with(f.url, f.method, f.body, p.host.limits, mut omit_jar, o)
+        } else {
+            try sangre.net.fetch_with(f.url, f.method, f.body, p.host.limits, mut p.host.jar, o)
+        }
         let result: sangre_js.binding.FetchResult = match move r {
             .Ok(g) => if origin_of(g.url) != origin_of(p.host.tree.doc.url) {
                 .Failed { why: "redirected to another origin" }

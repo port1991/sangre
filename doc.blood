@@ -286,6 +286,62 @@ pub struct Submission {
     pub body: str
 }
 
+/// Validates HTML5 form constraints (required, minlength, maxlength, min, max, email, number).
+/// Returns an error message when a field is invalid, or .None when valid or novalidate is set.
+pub fn Document.validate_form(doc: Document, form: u64) -> Option<str> {
+    let fs = doc.forms()
+    if form >= fs.len() { return .None }
+    let f = fs[form]
+    if doc.dom.has_attr(f.node, "novalidate") { return .None }
+    for fl in f.fields {
+        let n = fl.node
+        if doc.dom.has_attr(n, "disabled") { continue }
+        let label = if !fl.name.is_empty() { fl.name.clone() } else { doc.dom.attr_or(n, "id") }
+        if label.is_empty() { label = fl.kind.clone() }
+        if fl.kind == "checkbox" || fl.kind == "radio" {
+            if doc.dom.has_attr(n, "required") && !doc.dom.has_attr(n, "checked") {
+                return .Some("field $label is required")
+            }
+            continue
+        }
+        if fl.kind == "submit" || fl.kind == "button" || fl.kind == "reset" || fl.kind == "image" || fl.kind == "hidden" { continue }
+        let v = fl.value.clone()
+        if doc.dom.has_attr(n, "required") && v.trim().is_empty() {
+            return .Some("field $label is required")
+        }
+        if v.is_empty() { continue }
+        if doc.dom.attr(n, "minlength") is .Some(ml) {
+            if sangre.text.parse_int(ml) is .Some(minl) && minl > 0 && v.len() < minl.to_u64() {
+                return .Some("field $label must be at least $minl characters")
+            }
+        }
+        if doc.dom.attr(n, "maxlength") is .Some(ml) {
+            if sangre.text.parse_int(ml) is .Some(maxl) && maxl >= 0 && v.len() > maxl.to_u64() {
+                return .Some("field $label must be at most $maxl characters")
+            }
+        }
+        if fl.kind == "email" && (!v.contains("@") || v.starts_with("@") || v.ends_with("@")) {
+            return .Some("field $label must be an email address")
+        }
+        if fl.kind == "number" {
+            let .Some(num) = sangre.text.parse_int(v.trim()) else {
+                return .Some("field $label must be a number")
+            }
+            if doc.dom.attr(n, "min") is .Some(mn) {
+                if sangre.text.parse_int(mn) is .Some(minv) && num < minv {
+                    return .Some("field $label must be at least $minv")
+                }
+            }
+            if doc.dom.attr(n, "max") is .Some(mx) {
+                if sangre.text.parse_int(mx) is .Some(maxv) && num > maxv {
+                    return .Some("field $label must be at most $maxv")
+                }
+            }
+        }
+    }
+    .None
+}
+
 pub fn Document.submission(doc: Document, form: u64) -> Option<Submission> {
     let fs = doc.forms()
     if form >= fs.len() { return .None }
